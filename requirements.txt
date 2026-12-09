@@ -4,4 +4,5 @@ google-auth>=2.23.0
 google-auth-oauthlib>=1.1.0
 google-auth-httplib2>=0.2.0
 edge-tts>=7.0.0
+gTTS>=2.5.1
 tzdata>=2024.1
