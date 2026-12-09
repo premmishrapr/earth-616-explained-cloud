@@ -1,0 +1,14 @@
+{
+  "name": "earth-616-explained-cloud",
+  "version": "1.0.0",
+  "description": "Cloud automation pipeline for Earth-616-Explained Marvel Comics YouTube Shorts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "resolve-assets": "node assets/character_engine.mjs",
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}

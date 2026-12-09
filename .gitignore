@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Generated pipeline artifacts & caches
+output/
+audio/
+data/
+cache/
+tmp/
+*.mp4
+*.m4a
+*.mp3
+*.wav
+*.jpg
+*.jpeg
+*.png
+*.webp
+
+# Keep placeholder and committed character art
+!assets/
+!assets/characters/
+!assets/characters/*
+!assets/character_registry.json
+!assets/character_engine.mjs
+
+# Secrets & credentials
+.env
+.env.*
+client_secret*.json
+service_account*.json
+credentials*.json
+token*.json

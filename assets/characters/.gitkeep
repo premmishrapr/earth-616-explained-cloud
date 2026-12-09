@@ -1,0 +1,5 @@
+# Place custom high-resolution canonical Marvel character artwork here as:
+#   <character_key>.png (or .jpg / .jpeg / .webp)
+# Optional multi-pose variants:
+#   <character_key>_2.png, <character_key>_3.png
+# See assets/character_registry.json for canonical character keys.

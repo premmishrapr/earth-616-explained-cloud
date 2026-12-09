@@ -1,0 +1,1236 @@
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+ROOT_DIR = Path(__file__).resolve().parent
+REGISTRY_PATH = ROOT_DIR / "assets" / "character_registry.json"
+PUBLISHED_PATH = ROOT_DIR / "published.json"
+SCRIPT_OUT_PATH = ROOT_DIR / "data" / "script.json"
+LINES_OUT_PATH = ROOT_DIR / "data" / "lines.json"
+AUDIO_OUT_PATH = ROOT_DIR / "audio" / "mix.m4a"
+MANIFEST_OUT_PATH = ROOT_DIR / "data" / "assets_manifest.json"
+VIDEO_OUT_PATH = ROOT_DIR / "output" / "short.mp4"
+THUMB_OUT_PATH = ROOT_DIR / "output" / "thumbnail.jpg"
+
+
+class _FallbackUSEastern(tzinfo):
+    """Stdlib US Eastern fallback when system/pip tzdata is absent."""
+
+    @staticmethod
+    def _nth_sunday(year, month, n):
+        d = datetime(year, month, 1)
+        days_to_sun = (6 - d.weekday()) % 7
+        return d + timedelta(days=days_to_sun + (n - 1) * 7)
+
+    def _is_dst(self, dt):
+        naive = dt.replace(tzinfo=None)
+        dst_start = self._nth_sunday(naive.year, 3, 2).replace(hour=2)
+        dst_end = self._nth_sunday(naive.year, 11, 1).replace(hour=2)
+        return dst_start <= naive < dst_end
+
+    def utcoffset(self, dt):
+        return timedelta(hours=-4 if self._is_dst(dt) else -5)
+
+    def dst(self, dt):
+        return timedelta(hours=1 if self._is_dst(dt) else 0)
+
+    def tzname(self, dt):
+        return "EDT" if self._is_dst(dt) else "EST"
+
+
+def _load_tz(key, fallback):
+    try:
+        return ZoneInfo(key)
+    except ZoneInfoNotFoundError:
+        return fallback
+
+
+EST_TZ = _load_tz("America/New_York", _FallbackUSEastern())
+IST_TZ = _load_tz("Asia/Kolkata", timezone(timedelta(hours=5, minutes=30), name="IST"))
+
+DEFAULT_GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-3.0-flash",
+    "gemini-3.5-flash-lite",
+]
+RETRY_DELAYS = [2, 4, 6]
+
+ALLOWED_THEMES = {
+    "doom_emerald",
+    "scarlet_chaos",
+    "gamma_horror",
+    "cosmic_infinity",
+    "symbiote_abyss",
+    "classic_marvel",
+}
+
+ALLOWED_PRESETS = {
+    "comicSplash",
+    "panelAction",
+    "characterClash",
+    "originFlashback",
+    "cosmicReveal",
+    "cliffhangerPanel",
+}
+
+SHEET_COLUMNS = [
+    "Sr. No.",
+    "Series Name",
+    "Part",
+    "Topic",
+    "Category",
+    "Year",
+    "Status",
+    "Notes",
+    "Primary Characters",
+    "YouTube_ID",
+    "YouTube_URL",
+    "Published_At",
+]
+
+DESCRIPTION_FOOTER = (
+    "Follow the complete saga part by part on Earth-616-Explained!\n\n"
+    "Which Marvel comic arc should we break down next? Drop your pick in the comments.\n\n"
+    "Disclaimer: Earth-616-Explained is an independent fan-run commentary and educational lore channel. "
+    "All comic characters, storylines, and trademarks belong to their respective owners.\n\n"
+    "#shorts #marvelcomics #earth616 #comicsexplained #marvellore"
+)
+
+FORBIDDEN_OPENERS = (
+    "welcome to",
+    "in this video",
+    "hey guys",
+    "hello everyone",
+    "what's up",
+    "whats up",
+    "today we",
+    "in part ",
+)
+
+
+def is_truthy(val):
+    return str(val or "").strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def load_character_registry():
+    if not REGISTRY_PATH.exists():
+        raise FileNotFoundError(f"Missing character registry at {REGISTRY_PATH}")
+    data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    return data.get("characters", {})
+
+
+def normalize_token(text):
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+def slug_key(text):
+    return re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")
+
+
+def resolve_primary_characters(primary_chars_str, registry, fallback_text=""):
+    raw_items = [
+        x.strip()
+        for x in re.split(r"[,;|/&]+|\s+vs\.?\s+|\s+and\s+", str(primary_chars_str or ""), flags=re.IGNORECASE)
+        if x and x.strip()
+    ]
+
+    lookup = {}
+    for key, info in registry.items():
+        lookup[normalize_token(key)] = key
+        lookup[normalize_token(info.get("display_name", ""))] = key
+        lookup[normalize_token(info.get("fandom_page", "").replace("_", " "))] = key
+        for alias in info.get("aliases", []):
+            norm_alias = normalize_token(alias)
+            if norm_alias:
+                lookup[norm_alias] = key
+
+    allowed_keys = []
+    character_metadata = {}
+
+    for item in raw_items:
+        norm = normalize_token(item)
+        matched_key = lookup.get(norm)
+        if not matched_key:
+            # Substring check against registry names/aliases for slight phrasing variations
+            for candidate_norm, candidate_key in lookup.items():
+                if candidate_norm and (candidate_norm == norm or (len(norm) >= 4 and norm in candidate_norm)):
+                    matched_key = candidate_key
+                    break
+
+        if matched_key:
+            if matched_key not in allowed_keys:
+                allowed_keys.append(matched_key)
+                character_metadata[matched_key] = registry[matched_key]
+        else:
+            # Preserve exact canonical character from sheet without substituting a wrong character
+            dyn_key = slug_key(item)
+            if dyn_key and dyn_key not in allowed_keys:
+                allowed_keys.append(dyn_key)
+                character_metadata[dyn_key] = {
+                    "display_name": item.strip(),
+                    "fandom_page": f"{item.strip().replace(' ', '_')}_(Earth-616)",
+                    "base_character_key": dyn_key,
+                    "accent_color": "#EF4444",
+                    "aliases": [],
+                }
+
+    if not allowed_keys and fallback_text:
+        norm_fb = f" {normalize_token(fallback_text)} "
+        for candidate_norm, candidate_key in lookup.items():
+            if len(candidate_norm) >= 4 and f" {candidate_norm} " in norm_fb:
+                if candidate_key not in allowed_keys:
+                    allowed_keys.append(candidate_key)
+                    character_metadata[candidate_key] = registry[candidate_key]
+
+    if not allowed_keys:
+        raise ValueError(
+            f"Could not resolve any canonical Primary Characters from {primary_chars_str!r}. "
+            "Ensure column I ('Primary Characters') is populated."
+        )
+
+    return allowed_keys, character_metadata
+
+
+def parse_part_info(part_str):
+    text = str(part_str or "").strip()
+    m = re.search(r"(\d+)\s*(?:of|/|-)\s*(\d+)", text, flags=re.IGNORECASE)
+    if m:
+        part_num = max(1, int(m.group(1)))
+        total_parts = max(part_num, int(m.group(2)))
+        return part_num, total_parts
+    m_single = re.search(r"(\d+)", text)
+    if m_single:
+        part_num = max(1, int(m_single.group(1)))
+        return part_num, part_num
+    return 1, 1
+
+
+def determine_arc_theme(series_name, category="", notes=""):
+    blob = f"{series_name} {category} {notes}".lower()
+    if any(k in blob for k in ("doom", "latveria", "secret wars", "infamous iron man")):
+        return "doom_emerald"
+    if any(k in blob for k in ("scarlet", "house of m", "chaos", "phoenix", "disassembled", "wanda")):
+        return "scarlet_chaos"
+    if any(k in blob for k in ("hulk", "gamma", "immortal", "planet hulk", "world war hulk")):
+        return "gamma_horror"
+    if any(k in blob for k in ("infinity", "annihilation", "thanos", "galactus", "surfer", "cosmic", "gorr", "thor", "secret invasion")):
+        return "cosmic_infinity"
+    if any(k in blob for k in ("knull", "venom", "carnage", "symbiote", "king in black", "kraven")):
+        return "symbiote_abyss"
+    return "classic_marvel"
+
+
+def load_published_records():
+    if not PUBLISHED_PATH.exists():
+        return []
+    raw = PUBLISHED_PATH.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+    data = json.loads(raw)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("published") or data.get("episodes") or data.get("videos") or []
+    return []
+
+
+def save_published_record(record):
+    records = load_published_records()
+    records.append(record)
+    PUBLISHED_PATH.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+
+
+def count_uploads_today_est(records):
+    today_est = datetime.now(EST_TZ).strftime("%Y-%m-%d")
+    count = 0
+    for rec in records:
+        est_str = str(rec.get("published_at_est") or "")
+        if est_str.startswith(today_est):
+            count += 1
+    return count, today_est
+
+
+def load_service_account_info():
+    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise RuntimeError("Missing GOOGLE_SERVICE_ACCOUNT_JSON environment variable")
+    if raw.startswith("{"):
+        return json.loads(raw)
+    p = Path(raw)
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON is neither valid JSON nor an existing file path")
+
+
+def build_sheets_service():
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    info = load_service_account_info()
+    creds = service_account.Credentials.from_service_account_info(
+        info,
+        scopes=["https://www.googleapis.com/auth/spreadsheets"],
+    )
+    return build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+
+def fetch_sheet_rows(sheets_service, sheet_id, tab_name):
+    range_name = f"'{tab_name}'!A1:L"
+    resp = (
+        sheets_service.spreadsheets()
+        .values()
+        .get(spreadsheetId=sheet_id, range=range_name)
+        .execute()
+    )
+    values = resp.get("values") or []
+    if len(values) < 2:
+        return []
+
+    headers = [str(h).strip() for h in values[0]]
+    col_map = {}
+    for idx, expected_col in enumerate(SHEET_COLUMNS):
+        matched_idx = idx
+        for h_idx, h_val in enumerate(headers):
+            if h_val.lower() == expected_col.lower():
+                matched_idx = h_idx
+                break
+        col_map[expected_col] = matched_idx
+
+    rows = []
+    for r_idx, raw_row in enumerate(values[1:], start=2):
+        padded = list(raw_row) + [""] * max(0, 12 - len(raw_row))
+        row_dict = {col: str(padded[col_map[col]]).strip() if col_map[col] < len(padded) else "" for col in SHEET_COLUMNS}
+        row_dict["_sheet_row"] = r_idx
+        if any(row_dict[c] for c in ("Sr. No.", "Series Name", "Topic")):
+            rows.append(row_dict)
+    return rows
+
+
+def select_episode_row(rows, target_sr_no=""):
+    sr_filter = str(target_sr_no or "").strip()
+    selected_idx = None
+
+    if sr_filter:
+        for i, row in enumerate(rows):
+            row_sr = str(row.get("Sr. No.", "")).strip()
+            if row_sr == sr_filter:
+                selected_idx = i
+                break
+            # Handle numeric formatting differences like "1" vs "1.0"
+            try:
+                if float(row_sr) == float(sr_filter):
+                    selected_idx = i
+                    break
+            except ValueError:
+                pass
+        if selected_idx is None:
+            raise ValueError(f"Requested SR_NO={sr_filter!r} was not found in Google Sheet.")
+    else:
+        for i, row in enumerate(rows):
+            status = str(row.get("Status", "")).strip().lower()
+            if status in {"", "pending", "queued", "ready"}:
+                selected_idx = i
+                break
+
+    if selected_idx is None:
+        return None, None
+
+    selected_row = rows[selected_idx]
+    next_part_context = None
+    if selected_idx + 1 < len(rows):
+        nxt = rows[selected_idx + 1]
+        if nxt.get("Series Name", "").strip().lower() == selected_row.get("Series Name", "").strip().lower():
+            next_part_context = {
+                "part": nxt.get("Part", ""),
+                "topic": nxt.get("Topic", ""),
+                "notes": nxt.get("Notes", ""),
+            }
+
+    return selected_row, next_part_context
+
+
+def update_sheet_published(sheets_service, sheet_id, tab_name, row_number, video_id, video_url, published_at_est):
+    # Update Status (G) separately and J:L together so H (Notes) and I (Primary Characters) stay untouched
+    sheets_service.spreadsheets().values().batchUpdate(
+        spreadsheetId=sheet_id,
+        body={
+            "valueInputOption": "USER_ENTERED",
+            "data": [
+                {
+                    "range": f"'{tab_name}'!G{row_number}",
+                    "values": [["Published"]],
+                },
+                {
+                    "range": f"'{tab_name}'!J{row_number}:L{row_number}",
+                    "values": [[video_id, video_url, published_at_est]],
+                },
+            ],
+        },
+    ).execute()
+
+
+def build_gemini_prompt(row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme):
+    char_list_desc = "\n".join(
+        f'- "{k}": {character_metadata[k]["display_name"]}'
+        for k in allowed_keys
+    )
+    next_part_block = (
+        f"Next Part Context (MUST tease this exact twist in the final line):\n"
+        f"- Part: {next_part_context['part']}\n"
+        f"- Topic: {next_part_context['topic']}\n"
+        f"- Notes: {next_part_context['notes']}"
+        if next_part_context and part_num < total_parts
+        else (
+            f"This is the FINAL part (Part {part_num} of {total_parts}). "
+            "Deliver a punchy finale verdict in the final line and ask viewers which Marvel comic saga to cover next."
+        )
+    )
+
+    return f"""You are the head writer and comic-panel director for the US YouTube Shorts channel "Earth-616-Explained".
+Write an intense, canon-accurate Marvel Earth-616 comic breakdown script for this exact episode:
+
+Episode Details:
+- Sr. No.: {row['Sr. No.']}
+- Series Name: {row['Series Name']}
+- Part: {row['Part']} (parsed as Part {part_num} of {total_parts})
+- Topic: {row['Topic']}
+- Category: {row['Category']}
+- Year: {row['Year']}
+- Notes: {row['Notes']}
+
+{next_part_block}
+
+STRICT CANON CHARACTER LOCK:
+You may ONLY select `character_key` and optional `secondary_character_key` from these exact canonical keys:
+{char_list_desc}
+NEVER output any character key outside this list!
+
+STRICT STORYTELLING RULES:
+1. Output 7 to 9 crisp spoken lines in `lines`, totaling 118 to 138 words (46 to 53 seconds when read briskly).
+2. Line 0 MUST be an explosive standalone comic-lore hook (0-3s scroll-stopper). NEVER start with "Welcome to", "In this video", "Hey guys", "Today we", or "In Part".
+3. Stick strictly to Earth-616 Marvel Comics canon for this exact storyline and part.
+4. Part-Wise Cliffhanger: If Part {part_num} < {total_parts}, the final line MUST tease the exact event from Next Part Context. If Part {part_num} == {total_parts}, deliver a punchy finale verdict and ask viewers which comic saga to cover next.
+5. `arc_theme`: choose one of ["doom_emerald", "scarlet_chaos", "gamma_horror", "cosmic_infinity", "symbiote_abyss", "classic_marvel"] (recommended: "{default_theme}").
+6. `shots`: exact 1-to-1 array matching `lines` (same length, `lineIndex` 0..N-1). Each shot object has:
+   - `lineIndex`: integer
+   - `preset`: one of ["comicSplash", "panelAction", "characterClash", "originFlashback", "cosmicReveal", "cliffhangerPanel"]
+   - `character_key`: MUST be from the allowed list above
+   - `secondary_character_key`: optional string from the allowed list above (use only for `characterClash` when two distinct allowed characters are present)
+   - `caption_box`: short uppercase comic narrator box (3-7 words)
+   - `sfx_word`: optional classic comic SFX (e.g., "DOOM!", "KRAKOOM!", "SNAP!", "SHING!", "THOOM!") or ""
+   - `headline`: punchy uppercase panel headline (MAX 42 chars)
+   - `issue_tag`: format "{row['Series Name'].upper()} • {row['Year'] or 'EARTH-616'}"
+7. `thumbnail_hook`: 3 to 5 bold uppercase words for the 9:16 comic cover thumbnail.
+8. `youtube_title`: High-CTR curiosity title UNDER 88 chars including `(Part {part_num})` and `#shorts`.
+9. `youtube_description`: 2-3 sentence hooky lore summary (do not omit the summary; standard channel disclaimer footer will be preserved/appended).
+10. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
+
+Return ONLY valid JSON matching this exact top-level schema:
+{{
+  "arc_theme": "...",
+  "thumbnail_hook": "...",
+  "lines": ["...", "..."],
+  "shots": [
+    {{
+      "lineIndex": 0,
+      "preset": "comicSplash",
+      "character_key": "{allowed_keys[0]}",
+      "secondary_character_key": null,
+      "caption_box": "...",
+      "sfx_word": "DOOM!",
+      "headline": "...",
+      "issue_tag": "{row['Series Name'].upper()} • {row['Year'] or '616'}"
+    }}
+  ],
+  "youtube_title": "...",
+  "youtube_description": "...",
+  "tags": ["..."]
+}}"""
+
+
+def build_deterministic_fallback_script(row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme):
+    series = row["Series Name"] or "Marvel Saga"
+    topic = row["Topic"] or series
+    year = row["Year"] or "Earth-616"
+    notes = row["Notes"] or f"a turning point in {series} ({year})"
+    lead_key = allowed_keys[0]
+    lead_name = character_metadata[lead_key]["display_name"]
+    second_key = allowed_keys[1] if len(allowed_keys) > 1 else lead_key
+    second_name = character_metadata[second_key]["display_name"]
+    third_key = allowed_keys[2] if len(allowed_keys) > 2 else lead_key
+    third_name = character_metadata[third_key]["display_name"]
+
+    notes_clean = notes.strip().rstrip(".!?")
+    if len(notes_clean) > 105:
+        notes_clean = notes_clean[:102].rsplit(" ", 1)[0].rstrip(",;:-")
+    notes_lower_lead = (
+        notes_clean[:1].lower() + notes_clean[1:]
+        if notes_clean and not notes_clean.startswith(("Latveria", "Earth", "New York", "Asgard", "Titan", "Krakoa", "Marvel"))
+        else notes_clean
+    )
+
+    if part_num < total_parts:
+        if next_part_context and next_part_context.get("topic"):
+            closing_line = (
+                f"Next in Part {part_num + 1}, {next_part_context['topic']} ignites everything {lead_name} tried to bury, "
+                f"so follow now before the next issue drops."
+            )
+        else:
+            closing_line = (
+                f"Next in Part {part_num + 1}, {lead_name}'s obsession escalates into full-scale war across Earth-616, "
+                f"so follow now so you do not miss what breaks next."
+            )
+    else:
+        closing_line = (
+            f"That final move sealed {series} in Earth-616 history forever, and now tell me which Marvel comic saga "
+            f"we should break down next."
+        )
+
+    lines = [
+        f"Before {lead_name} ever ruled an empire, one brutal tragedy inside {series} rewrote Earth-616 history forever.",
+        f"In {year}, {topic} dragged {lead_name} into a desperate gambit where survival demanded crossing every moral line.",
+        f"Inside the lore, {notes_lower_lead}, turning survival into relentless obsession.",
+        f"Every alliance fractured the moment {second_name} entered the shadows with a secret agenda nobody predicted.",
+        f"Across dark battlefields and forbidden rituals, {lead_name} refused to kneel even when defeat seemed guaranteed.",
+        f"Then {third_name} forced a shattering choice that scarred both body and soul inside canonical Marvel continuity.",
+        f"Nothing in Earth-616 stayed the same once that fateful bargain echoed beyond mortal reach.",
+        closing_line,
+    ]
+
+    presets = [
+        "comicSplash",
+        "originFlashback",
+        "panelAction",
+        "characterClash" if len(allowed_keys) > 1 else "panelAction",
+        "panelAction",
+        "cosmicReveal",
+        "characterClash" if len(allowed_keys) > 2 else "panelAction",
+        "cliffhangerPanel",
+    ]
+    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "", "SNAP!", "DOOM!", ""]
+    captions = [
+        f"{year} • EARTH-616 CANON",
+        "THE ORIGIN IGNITES",
+        "FORBIDDEN POWER",
+        "A DANGEROUS ALLIANCE",
+        "NO TURNING BACK",
+        "THE SHATTERING CHOICE",
+        "HISTORY REWRITTEN",
+        f"PART {part_num + 1} TEASE" if part_num < total_parts else "FINAL VERDICT",
+    ]
+    headlines = [
+        f"{lead_name.upper()} BEGINS",
+        topic.upper()[:42],
+        "THE SECRET PACT",
+        f"{lead_name.upper()} & {second_name.upper()}"[:42],
+        "THE DARK GAMBIT",
+        f"{third_name.upper()} STRIKES"[:42],
+        "CANON SHATTERED",
+        "WHAT HAPPENS NEXT?" if part_num < total_parts else "THE SAGA FINALE",
+    ]
+
+    issue_tag = f"{series.upper()} • {year}".strip(" •")
+    shots = []
+    for idx in range(len(lines)):
+        char_k = allowed_keys[idx % len(allowed_keys)]
+        sec_k = None
+        preset = presets[idx]
+        if preset == "characterClash" and len(allowed_keys) > 1:
+            sec_k = allowed_keys[(idx + 1) % len(allowed_keys)]
+            if sec_k == char_k:
+                sec_k = None
+                preset = "panelAction"
+        shots.append({
+            "lineIndex": idx,
+            "preset": preset,
+            "character_key": char_k,
+            "secondary_character_key": sec_k,
+            "caption_box": captions[idx],
+            "sfx_word": sfx_pool[idx],
+            "headline": headlines[idx][:42],
+            "issue_tag": issue_tag,
+        })
+
+    base_title = f"How {topic} Changed {lead_name} Forever (Part {part_num}) #shorts"
+    if len(base_title) >= 88:
+        base_title = f"{series}: {topic} (Part {part_num}) #shorts"
+    if len(base_title) >= 88:
+        max_topic = 88 - len(f" (Part {part_num}) #shorts") - 1
+        base_title = f"{topic[:max_topic].rstrip()} (Part {part_num}) #shorts"
+
+    summary = (
+        f"Inside {series} ({year}), {topic} pushed {lead_name} to the brink in Earth-616 Marvel Comics canon. "
+        f"Discover the key turning point involving {', '.join(character_metadata[k]['display_name'] for k in allowed_keys[:3])}."
+    )
+
+    return {
+        "arc_theme": default_theme,
+        "thumbnail_hook": f"{lead_name.upper()} SECRET ORIGIN"[:34],
+        "lines": lines,
+        "shots": shots,
+        "youtube_title": base_title,
+        "youtube_description": f"{summary}\n\n{DESCRIPTION_FOOTER}",
+        "tags": [
+            "earth-616-explained",
+            "marvel comics",
+            "earth 616",
+            "marvel lore",
+            "comics explained",
+            "youtube shorts",
+            series.lower(),
+            topic.lower(),
+            *[character_metadata[k]["display_name"].lower() for k in allowed_keys[:4]],
+            f"marvel {year}".strip(),
+        ],
+    }
+
+
+def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme):
+    fallback = build_deterministic_fallback_script(
+        row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+    )
+
+    lines = [str(x).strip() for x in (raw_script.get("lines") or []) if str(x).strip()]
+    if len(lines) < 7 or len(lines) > 9:
+        lines = fallback["lines"]
+
+    # Enforce scroll-stopping hook on Line 0 (no weak intros)
+    line0_lower = lines[0].lower()
+    if any(line0_lower.startswith(bad) for bad in FORBIDDEN_OPENERS):
+        lines[0] = fallback["lines"][0]
+
+    # Enforce cliffhanger / finale rule on final line
+    if part_num < total_parts and next_part_context:
+        nxt_topic = str(next_part_context.get("topic") or "").strip()
+        if nxt_topic:
+            nxt_words = [w.lower() for w in re.findall(r"[A-Za-z0-9']+", nxt_topic) if len(w) > 3]
+            final_lower = lines[-1].lower()
+            if nxt_words and not any(w in final_lower for w in nxt_words):
+                lines[-1] = fallback["lines"][-1]
+    elif part_num == total_parts:
+        final_lower = lines[-1].lower()
+        if "next" not in final_lower and "which" not in final_lower and "comment" not in final_lower:
+            lines[-1] = fallback["lines"][-1]
+
+    # Enforce word count sweet spot (~118-138 words, hard guard 95-155 words)
+    word_count = sum(len(re.findall(r"\S+", l)) for l in lines)
+    if word_count < 95 or word_count > 160:
+        lines = fallback["lines"]
+
+    # Validate arc_theme
+    raw_theme = str(raw_script.get("arc_theme") or "").strip()
+    arc_theme = raw_theme if raw_theme in ALLOWED_THEMES else default_theme
+
+    # Validate & enforce strict character lock on every shot
+    raw_shots = raw_script.get("shots") or []
+    allowed_set = set(allowed_keys)
+    series_upper = (row["Series Name"] or "EARTH-616").upper()
+    default_issue_tag = f"{series_upper} • {row['Year'] or 'EARTH-616'}".strip(" •")
+
+    validated_shots = []
+    for idx in range(len(lines)):
+        src = raw_shots[idx] if idx < len(raw_shots) and isinstance(raw_shots[idx], dict) else {}
+        preset = str(src.get("preset") or "").strip()
+        if preset not in ALLOWED_PRESETS:
+            preset = "comicSplash" if idx == 0 else ("cliffhangerPanel" if idx == len(lines) - 1 else "panelAction")
+
+        char_key = str(src.get("character_key") or "").strip()
+        if char_key not in allowed_set:
+            char_key = allowed_keys[idx % len(allowed_keys)]
+
+        sec_key = src.get("secondary_character_key")
+        sec_key = str(sec_key).strip() if sec_key else None
+        if sec_key not in allowed_set or sec_key == char_key:
+            sec_key = None
+
+        if preset == "characterClash":
+            if not sec_key and len(allowed_keys) >= 2:
+                candidates = [k for k in allowed_keys if k != char_key]
+                sec_key = candidates[0] if candidates else None
+            if not sec_key:
+                preset = "panelAction"
+        else:
+            sec_key = None
+
+        caption_box = str(src.get("caption_box") or "").strip().upper()
+        if not caption_box:
+            caption_box = fallback["shots"][idx % len(fallback["shots"])]["caption_box"]
+
+        sfx_word = str(src.get("sfx_word") or "").strip().upper()
+        headline = str(src.get("headline") or row["Topic"] or series_upper).strip().upper()[:42]
+        issue_tag = str(src.get("issue_tag") or default_issue_tag).strip().upper()[:48]
+
+        validated_shots.append({
+            "lineIndex": idx,
+            "preset": preset,
+            "character_key": char_key,
+            "secondary_character_key": sec_key,
+            "caption_box": caption_box[:48],
+            "sfx_word": sfx_word[:16],
+            "headline": headline,
+            "issue_tag": issue_tag,
+        })
+
+    # Validate YouTube title (< 88 chars, includes (Part X) and #shorts)
+    yt_title = str(raw_script.get("youtube_title") or fallback["youtube_title"]).strip()
+    part_marker = f"(Part {part_num})"
+    if part_marker.lower() not in yt_title.lower():
+        yt_title = f"{yt_title} {part_marker}"
+    if "#shorts" not in yt_title.lower():
+        yt_title = f"{yt_title} #shorts"
+    if len(yt_title) >= 88:
+        # Cleanly shorten prefix while keeping (Part X) #shorts
+        suffix = f" {part_marker} #shorts"
+        stripped = re.sub(r"\(Part\s*\d+\)", "", yt_title, flags=re.IGNORECASE)
+        stripped = re.sub(r"#shorts", "", stripped, flags=re.IGNORECASE).strip(" :-|")
+        avail = 87 - len(suffix)
+        yt_title = f"{stripped[:avail].rstrip()}{suffix}"
+
+    # Validate description + standard footer
+    yt_desc = str(raw_script.get("youtube_description") or "").strip()
+    if not yt_desc:
+        yt_desc = fallback["youtube_description"]
+    elif "Earth-616-Explained is an independent fan-run commentary" not in yt_desc:
+        yt_desc = f"{yt_desc}\n\n{DESCRIPTION_FOOTER}"
+
+    # Validate tags (10-15 unique tags)
+    raw_tags = raw_script.get("tags") if isinstance(raw_script.get("tags"), list) else []
+    mandatory = [
+        "earth-616-explained",
+        "marvel comics",
+        row["Series Name"].lower().strip(),
+        *[character_metadata[k]["display_name"].lower() for k in allowed_keys[:4]],
+    ]
+    seen_tags = set()
+    final_tags = []
+    for t in [*mandatory, *raw_tags, *fallback["tags"]]:
+        clean = str(t or "").strip()
+        low = clean.lower()
+        if clean and low not in seen_tags:
+            seen_tags.add(low)
+            final_tags.append(clean[:30])
+        if len(final_tags) >= 15:
+            break
+    while len(final_tags) < 10:
+        extra = f"marvel lore {len(final_tags)}"
+        final_tags.append(extra)
+
+    thumb_hook = str(raw_script.get("thumbnail_hook") or fallback["thumbnail_hook"]).strip().upper()
+    thumb_words = thumb_hook.split()[:5]
+    thumb_hook = " ".join(thumb_words) if thumb_words else fallback["thumbnail_hook"]
+
+    return {
+        "sr_no": row["Sr. No."],
+        "series_name": row["Series Name"],
+        "part": row["Part"],
+        "part_number": part_num,
+        "total_parts": total_parts,
+        "topic": row["Topic"],
+        "category": row["Category"],
+        "year": row["Year"],
+        "arc_theme": arc_theme,
+        "lead_character_key": allowed_keys[0],
+        "allowed_character_keys": allowed_keys,
+        "character_metadata": character_metadata,
+        "next_part_context": next_part_context,
+        "thumbnail_hook": thumb_hook,
+        "lines": lines,
+        "shots": validated_shots,
+        "youtube_title": yt_title,
+        "youtube_description": yt_desc,
+        "tags": final_tags,
+    }
+
+
+def generate_script_with_gemini(row, allowed_keys, character_metadata, part_num, total_parts, next_part_context):
+    default_theme = determine_arc_theme(row["Series Name"], row["Category"], row["Notes"])
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+
+    if not api_key:
+        print("[orchestrate] GEMINI_API_KEY not set; using deterministic canon script generator.")
+        fb = build_deterministic_fallback_script(
+            row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+        )
+        return sanitize_and_validate_script(
+            fb, row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+        )
+
+    from google import genai
+    from google.genai import types
+
+    models_env = os.environ.get("GEMINI_MODELS", "").strip()
+    models = [m.strip() for m in models_env.split(",") if m.strip()] if models_env else list(DEFAULT_GEMINI_MODELS)
+    prompt = build_gemini_prompt(
+        row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+    )
+    client = genai.Client(api_key=api_key)
+
+    for model_name in models:
+        print(f"[orchestrate] Requesting Gemini script with model={model_name}")
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.75,
+                    ),
+                )
+                raw_text = (response.text or "").strip()
+                if raw_text.startswith("```"):
+                    raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+                parsed = json.loads(raw_text)
+                validated = sanitize_and_validate_script(
+                    parsed,
+                    row,
+                    allowed_keys,
+                    character_metadata,
+                    part_num,
+                    total_parts,
+                    next_part_context,
+                    default_theme,
+                )
+                print(f"[orchestrate] Gemini script validated cleanly ({len(validated['lines'])} lines, model={model_name}).")
+                return validated
+            except Exception as exc:
+                err_str = str(exc)
+                err_upper = err_str.upper()
+                if "404" in err_upper or "NOT_FOUND" in err_upper:
+                    print(f"[orchestrate] Model {model_name} returned 404/NOT_FOUND; switching to next model immediately.")
+                    break
+
+                is_transient = any(
+                    tok in err_upper
+                    for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "TIMEOUT", "CONNECTION", "RESET")
+                )
+                if attempt < len(RETRY_DELAYS) and is_transient:
+                    wait_sec = RETRY_DELAYS[attempt]
+                    print(
+                        f"[orchestrate] Transient Gemini error on {model_name} (attempt {attempt + 1}): {err_str}. "
+                        f"Retrying in {wait_sec}s..."
+                    )
+                    time.sleep(wait_sec)
+                    continue
+
+                if attempt < len(RETRY_DELAYS):
+                    wait_sec = RETRY_DELAYS[attempt]
+                    print(
+                        f"[orchestrate] Gemini parse/error on {model_name} (attempt {attempt + 1}): {err_str}. "
+                        f"Retrying in {wait_sec}s..."
+                    )
+                    time.sleep(wait_sec)
+                    continue
+
+                print(f"[orchestrate] Exhausted retries for model {model_name}: {err_str}")
+
+    print("[orchestrate] All Gemini models failed; falling back to deterministic canon script generator.")
+    fb = build_deterministic_fallback_script(
+        row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+    )
+    return sanitize_and_validate_script(
+        fb, row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+    )
+
+
+def build_youtube_service():
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    refresh_token = os.environ.get("GOOGLE_REFRESH_TOKEN", "").strip()
+
+    if not (client_id and client_secret and refresh_token):
+        raise RuntimeError(
+            "Missing YouTube OAuth secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, or GOOGLE_REFRESH_TOKEN"
+        )
+
+    creds = Credentials(
+        token=None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=client_secret,
+    )
+    creds.refresh(Request())
+    return build("youtube", "v3", credentials=creds, cache_discovery=False)
+
+
+def verify_youtube_channel_lock(youtube):
+    expected_name = os.environ.get("EXPECTED_CHANNEL_NAME", "Earth-616-Explained").strip() or "Earth-616-Explained"
+    resp = youtube.channels().list(part="snippet", mine=True).execute()
+    items = resp.get("items") or []
+    if not items:
+        raise RuntimeError(
+            f"[Channel Safety Lock] No YouTube channel found on active OAuth credentials. "
+            f"Expected {expected_name!r}. Re-run scripts/get_youtube_token.py and select the Brand Account."
+        )
+    channel_id = items[0].get("id", "")
+    channel_title = str(items[0].get("snippet", {}).get("title") or "").strip()
+    if channel_title.lower() != expected_name.lower():
+        raise RuntimeError(
+            f"[Channel Safety Lock] Authenticated channel {channel_title!r} (ID: {channel_id}) "
+            f"does NOT match EXPECTED_CHANNEL_NAME={expected_name!r}. Aborting upload."
+        )
+    print(f"[orchestrate] Channel Safety Lock verified: {channel_title} ({channel_id})")
+    return channel_id, channel_title
+
+
+def upload_video_and_thumbnail(youtube, script_data, video_path, thumb_path, privacy_status):
+    from googleapiclient.errors import HttpError
+    from googleapiclient.http import MediaFileUpload
+
+    body = {
+        "snippet": {
+            "title": script_data["youtube_title"],
+            "description": script_data["youtube_description"],
+            "tags": script_data["tags"],
+            "categoryId": "24",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
+        },
+        "status": {
+            "privacyStatus": privacy_status,
+            "selfDeclaredMadeForKids": False,
+        },
+    }
+
+    media = MediaFileUpload(str(video_path), mimetype="video/mp4", chunksize=4 * 1024 * 1024, resumable=True)
+    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+
+    response = None
+    while response is None:
+        status, response = request.next_chunk()
+        if status:
+            print(f"[orchestrate] YouTube upload progress: {int(status.progress() * 100)}%")
+
+    video_id = response["id"]
+    video_url = f"https://www.youtube.com/shorts/{video_id}"
+    print(f"[orchestrate] Uploaded Short ({privacy_status}): {video_url}")
+
+    if thumb_path.exists():
+        try:
+            thumb_media = MediaFileUpload(str(thumb_path), mimetype="image/jpeg")
+            youtube.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
+            print(f"[orchestrate] Uploaded custom thumbnail for {video_id}")
+        except HttpError as exc:
+            print(f"[orchestrate] Warning: failed to set custom thumbnail (channel verification may be required): {exc}")
+
+    return video_id, video_url
+
+
+def find_or_create_playlist_and_insert(youtube, series_name, video_id, privacy_status):
+    playlist_title = f"{series_name} — Complete Comic Explained"
+    try:
+        playlist_id = None
+        page_token = None
+        while True:
+            resp = (
+                youtube.playlists()
+                .list(part="snippet,status", mine=True, maxResults=50, pageToken=page_token)
+                .execute()
+            )
+            for item in resp.get("items") or []:
+                title = str(item.get("snippet", {}).get("title") or "").strip()
+                if title.lower() == playlist_title.lower():
+                    playlist_id = item["id"]
+                    break
+            if playlist_id or not resp.get("nextPageToken"):
+                break
+            page_token = resp.get("nextPageToken")
+
+        if not playlist_id:
+            pl_privacy = "unlisted" if privacy_status == "unlisted" else "public"
+            created = (
+                youtube.playlists()
+                .insert(
+                    part="snippet,status",
+                    body={
+                        "snippet": {
+                            "title": playlist_title,
+                            "description": (
+                                f"Complete part-by-part Marvel Comics Earth-616 breakdown of {series_name} "
+                                "by Earth-616-Explained."
+                            ),
+                            "defaultLanguage": "en",
+                        },
+                        "status": {"privacyStatus": pl_privacy},
+                    },
+                )
+                .execute()
+            )
+            playlist_id = created["id"]
+            print(f"[orchestrate] Created playlist '{playlist_title}' ({playlist_id})")
+        else:
+            print(f"[orchestrate] Found existing playlist '{playlist_title}' ({playlist_id})")
+
+        youtube.playlistItems().insert(
+            part="snippet",
+            body={
+                "snippet": {
+                    "playlistId": playlist_id,
+                    "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                }
+            },
+        ).execute()
+        print(f"[orchestrate] Added {video_id} into playlist {playlist_id}")
+        return playlist_id
+    except Exception as exc:
+        print(
+            f"[orchestrate] Warning: could not add video to playlist '{playlist_title}' "
+            f"(OAuth token may only have youtube.upload scope): {exc}"
+        )
+        return None
+
+
+def run_subprocess(cmd, desc):
+    print(f"[orchestrate] Running {desc}: {' '.join(cmd)}")
+    proc = subprocess.run(cmd, cwd=str(ROOT_DIR))
+    if proc.returncode != 0:
+        raise RuntimeError(f"{desc} failed with exit code {proc.returncode}")
+
+
+def get_offline_sample_episode():
+    row = {
+        "Sr. No.": "1",
+        "Series Name": "Books of Doom",
+        "Part": "Part 1 of 6",
+        "Topic": "The Cursed Childhood of Victor Von Doom",
+        "Category": "Origin / Villain Saga",
+        "Year": "2005",
+        "Status": "Pending",
+        "Notes": (
+            "In Latveria, young Victor Von Doom witnesses his mother Cynthia's soul claimed by Mephisto "
+            "and swears to conquer science and dark sorcery."
+        ),
+        "Primary Characters": "Doctor Doom, Cynthia Von Doom, Mephisto",
+        "YouTube_ID": "",
+        "YouTube_URL": "",
+        "Published_At": "",
+        "_sheet_row": 2,
+    }
+    next_part_context = {
+        "part": "Part 2 of 6",
+        "topic": "Empire State University & The Scar That Doomed Reed Richards",
+        "notes": "Victor builds the machine to breach Mephisto's realm, ignores Reed Richards' flaw warning, and shatters his face.",
+    }
+    return row, next_part_context
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Earth-616-Explained Cloud Shorts Orchestrator")
+    parser.add_argument("--sr-no", default=os.environ.get("SR_NO", ""), help="Override exact Sr. No. row")
+    parser.add_argument("--dry-run", action="store_true", help="Build video and thumbnail without uploading")
+    parser.add_argument("--synthetic", action="store_true", help="Use offline synthetic TTS audio")
+    parser.add_argument("--allow-placeholder", action="store_true", help="Allow Layer 3 offline test cards")
+    parser.add_argument(
+        "--offline-smoke",
+        action="store_true",
+        help="Run full offline smoke test for Sr. No. 1 (Books of Doom — Part 1 of 6)",
+    )
+    args = parser.parse_args()
+
+    dry_run = bool(args.dry_run or args.offline_smoke or is_truthy(os.environ.get("DRY_RUN", "false")))
+    synthetic_voice = bool(args.synthetic or args.offline_smoke or is_truthy(os.environ.get("SYNTHETIC_VOICE", "false")))
+    allow_placeholder = bool(args.allow_placeholder or args.offline_smoke)
+    sr_no = str(args.sr_no or "").strip()
+
+    privacy_status = os.environ.get("PRIVACY_STATUS", "public").strip().lower() or "public"
+    if privacy_status not in {"public", "unlisted", "private"}:
+        raise ValueError(f"Invalid PRIVACY_STATUS={privacy_status!r}. Must be public, unlisted, or private.")
+
+    max_per_day = int(os.environ.get("MAX_SHORTS_PER_DAY", "2"))
+
+    if not dry_run and not sr_no:
+        records = load_published_records()
+        today_count, today_est = count_uploads_today_est(records)
+        if today_count >= max_per_day:
+            print(
+                f"[orchestrate] US Eastern daily cap reached for {today_est}: "
+                f"{today_count}/{max_per_day} uploaded. Exiting cleanly."
+            )
+            return
+
+    if args.offline_smoke:
+        print("[orchestrate] Running offline smoke test for Sr. No. 1 (Books of Doom — Part 1 of 6)")
+        row, next_part_context = get_offline_sample_episode()
+        sheets_service = None
+        sheet_id = ""
+        sheet_tab = "Shorts Topics"
+    else:
+        sheet_id = os.environ.get("SHORTS_SHEET_ID", "").strip()
+        sheet_tab = os.environ.get("SHORTS_SHEET_TAB", "Shorts Topics").strip() or "Shorts Topics"
+        if not sheet_id:
+            raise RuntimeError("Missing SHORTS_SHEET_ID environment variable")
+
+        sheets_service = build_sheets_service()
+        rows = fetch_sheet_rows(sheets_service, sheet_id, sheet_tab)
+        row, next_part_context = select_episode_row(rows, target_sr_no=sr_no)
+        if not row:
+            print("[orchestrate] No pending rows found in Google Sheet. Exiting cleanly.")
+            return
+
+    print(
+        f"[orchestrate] Selected Sr. No. {row['Sr. No.']}: "
+        f"{row['Series Name']} ({row['Part']}) — {row['Topic']}"
+    )
+
+    registry = load_character_registry()
+    allowed_keys, character_metadata = resolve_primary_characters(
+        row.get("Primary Characters", ""),
+        registry,
+        fallback_text=f"{row.get('Series Name', '')} {row.get('Topic', '')} {row.get('Notes', '')}",
+    )
+    print(f"[orchestrate] Strict Character Lock: {allowed_keys}")
+
+    part_num, total_parts = parse_part_info(row.get("Part", "Part 1 of 1"))
+    script_data = generate_script_with_gemini(
+        row=row,
+        allowed_keys=allowed_keys,
+        character_metadata=character_metadata,
+        part_num=part_num,
+        total_parts=total_parts,
+        next_part_context=next_part_context,
+    )
+
+    SCRIPT_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SCRIPT_OUT_PATH.write_text(json.dumps(script_data, indent=2), encoding="utf-8")
+    print(f"[orchestrate] Wrote validated script -> {SCRIPT_OUT_PATH}")
+
+    # 1. Voiceover + Broadcast Audio Mastering
+    voice_cmd = [
+        sys.executable,
+        str(ROOT_DIR / "voice.py"),
+        "--script",
+        str(SCRIPT_OUT_PATH),
+        "--out-audio",
+        str(AUDIO_OUT_PATH),
+        "--out-lines",
+        str(LINES_OUT_PATH),
+    ]
+    if synthetic_voice:
+        voice_cmd.append("--synthetic")
+    run_subprocess(voice_cmd, "voice synthesis & mastering")
+
+    # 2. 3-Layer Canonical Marvel Character Art Resolution
+    env_flag = os.environ.copy()
+    env_flag["DRY_RUN"] = "true" if dry_run else "false"
+
+    char_cmd = [
+        "node",
+        str(ROOT_DIR / "assets" / "character_engine.mjs"),
+        "--script",
+        str(SCRIPT_OUT_PATH),
+        "--out",
+        str(MANIFEST_OUT_PATH),
+    ]
+    if allow_placeholder:
+        char_cmd.append("--allow-placeholder")
+
+    print(f"[orchestrate] Running character art resolution: {' '.join(char_cmd)}")
+    proc_char = subprocess.run(char_cmd, cwd=str(ROOT_DIR), env=env_flag)
+    if proc_char.returncode != 0:
+        raise RuntimeError(f"character_engine.mjs failed with exit code {proc_char.returncode}")
+
+    # 3. 2.5D Parallax Comic Canvas & FFmpeg Video Rendering
+    render_cmd = [
+        "node",
+        str(ROOT_DIR / "render.mjs"),
+        "--script",
+        str(SCRIPT_OUT_PATH),
+        "--lines",
+        str(LINES_OUT_PATH),
+        "--audio",
+        str(AUDIO_OUT_PATH),
+        "--manifest",
+        str(MANIFEST_OUT_PATH),
+        "--out-video",
+        str(VIDEO_OUT_PATH),
+        "--out-thumb",
+        str(THUMB_OUT_PATH),
+    ]
+    if allow_placeholder:
+        render_cmd.append("--allow-placeholder")
+
+    print(f"[orchestrate] Running video renderer: {' '.join(render_cmd)}")
+    proc_render = subprocess.run(render_cmd, cwd=str(ROOT_DIR), env=env_flag)
+    if proc_render.returncode != 0:
+        raise RuntimeError(f"render.mjs failed with exit code {proc_render.returncode}")
+
+    if not VIDEO_OUT_PATH.exists() or VIDEO_OUT_PATH.stat().st_size == 0:
+        raise RuntimeError("Render completed without producing valid output/short.mp4")
+    if not THUMB_OUT_PATH.exists() or THUMB_OUT_PATH.stat().st_size == 0:
+        raise RuntimeError("Render completed without producing valid output/thumbnail.jpg")
+
+    if dry_run:
+        print(
+            "[orchestrate] DRY_RUN=true: skipping YouTube upload, Google Sheet update, and published.json update."
+        )
+        return
+
+    # 4. Verify Channel Safety Lock, Upload to YouTube & Update Auto-Playlist / Sheet / published.json
+    youtube = build_youtube_service()
+    verify_youtube_channel_lock(youtube)
+    video_id, video_url = upload_video_and_thumbnail(
+        youtube=youtube,
+        script_data=script_data,
+        video_path=VIDEO_OUT_PATH,
+        thumb_path=THUMB_OUT_PATH,
+        privacy_status=privacy_status,
+    )
+
+    if privacy_status == "private":
+        print(
+            f"[orchestrate] PRIVACY_STATUS=private: uploaded {video_url} for inspection. "
+            "Sheet status and published.json left unchanged."
+        )
+        return
+
+    playlist_id = find_or_create_playlist_and_insert(
+        youtube=youtube,
+        series_name=row["Series Name"],
+        video_id=video_id,
+        privacy_status=privacy_status,
+    )
+
+    now_est = datetime.now(EST_TZ)
+    now_ist = datetime.now(IST_TZ)
+    est_sheet_timestamp = now_est.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+    update_sheet_published(
+        sheets_service=sheets_service,
+        sheet_id=sheet_id,
+        tab_name=sheet_tab,
+        row_number=row["_sheet_row"],
+        video_id=video_id,
+        video_url=video_url,
+        published_at_est=est_sheet_timestamp,
+    )
+    print(f"[orchestrate] Updated Google Sheet row {row['_sheet_row']} -> Published ({est_sheet_timestamp})")
+
+    save_published_record({
+        "sr_no": row["Sr. No."],
+        "series_name": row["Series Name"],
+        "part": row["Part"],
+        "topic": row["Topic"],
+        "youtube_id": video_id,
+        "youtube_url": video_url,
+        "privacy_status": privacy_status,
+        "playlist_id": playlist_id,
+        "published_at_est": now_est.isoformat(),
+        "published_at_ist": now_ist.isoformat(),
+    })
+    print(f"[orchestrate] Recorded episode in {PUBLISHED_PATH}")
+
+
+if __name__ == "__main__":
+    main()
