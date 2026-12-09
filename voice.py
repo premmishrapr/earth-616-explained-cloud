@@ -1,18 +1,22 @@
 import argparse
 import asyncio
 import json
-import math
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 DEFAULT_VOICE = os.environ.get("TTS_VOICE", "en-US-AndrewNeural")
 DEFAULT_RATE = os.environ.get("TTS_RATE", "+6%")
 DEFAULT_PITCH = os.environ.get("TTS_PITCH", "-4Hz")
+
+BACKUP_EDGE_VOICES = [
+    "en-US-GuyNeural",
+    "en-US-ChristopherNeural",
+    "en-GB-RyanNeural",
+]
 
 MIN_TOTAL_DURATION = 46.0
 MAX_TOTAL_DURATION = 54.0
@@ -72,16 +76,25 @@ def build_weighted_word_timings(text, speech_start, speech_end):
     return timings
 
 
-async def synthesize_line_edge_tts(text, out_mp3_path, voice, rate, pitch):
+async def synthesize_line_edge_tts_once(text, out_mp3_path, voice, rate, pitch):
     import edge_tts
 
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=rate,
-        pitch=pitch,
-        boundary="WordBoundary",
-    )
+    try:
+        communicate = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            rate=rate,
+            pitch=pitch,
+            boundary="WordBoundary",
+        )
+    except TypeError:
+        communicate = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            rate=rate,
+            pitch=pitch,
+        )
+
     word_events = []
     audio_chunks = bytearray()
 
@@ -101,16 +114,77 @@ async def synthesize_line_edge_tts(text, out_mp3_path, voice, rate, pitch):
                 })
 
     if not audio_chunks:
-        raise RuntimeError(f"edge-tts returned empty audio for line: {text!r}")
+        raise RuntimeError(f"edge-tts returned empty audio for voice={voice}")
 
     Path(out_mp3_path).write_bytes(bytes(audio_chunks))
     return word_events
 
 
-def trim_line_audio_and_align_words(raw_path, trimmed_wav_path, raw_words, line_text):
-    raw_dur = probe_duration(raw_path)
+def synthesize_line_gtts(text, out_mp3_path):
+    from gtts import gTTS
 
-    # Trim slight dead air before first word only if safely > 0.06s
+    tts = gTTS(text=text, lang="en", tld="com", slow=False)
+    tts.save(str(out_mp3_path))
+    if not Path(out_mp3_path).exists() or Path(out_mp3_path).stat().st_size < 100:
+        raise RuntimeError("gTTS returned empty audio")
+    return []
+
+
+def synthesize_line_espeak(text, out_wav_path):
+    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not espeak_bin:
+        raise RuntimeError("espeak-ng/espeak not installed")
+    run_cmd([espeak_bin, "-v", "en-us", "-s", "168", "-w", str(out_wav_path), text], "espeak TTS")
+    return []
+
+
+async def synthesize_line_resilient(text, temp_dir, idx, voice, rate, pitch, target_dur):
+    raw_mp3 = temp_dir / f"raw_{idx}.mp3"
+    voices_to_try = [voice] + [v for v in BACKUP_EDGE_VOICES if v != voice]
+
+    # Tier 1: edge-tts with retries and backup voices
+    last_err = None
+    for v_idx, v_name in enumerate(voices_to_try[:2]):
+        for attempt in range(1, 3):
+            try:
+                words = await asyncio.wait_for(
+                    synthesize_line_edge_tts_once(text, raw_mp3, v_name, rate, pitch),
+                    timeout=25.0,
+                )
+                return raw_mp3, words, f"edge-tts:{v_name}"
+            except Exception as exc:
+                last_err = exc
+                print(
+                    f"[voice.py] WARN line {idx} edge-tts ({v_name}, attempt {attempt}) failed: {exc}",
+                    flush=True,
+                )
+                await asyncio.sleep(1.5 * attempt)
+
+    # Tier 2: gTTS fallback (real English voice, immune to edge-tts IP blocks)
+    try:
+        words = synthesize_line_gtts(text, raw_mp3)
+        print(f"[voice.py] INFO line {idx} synthesized via gTTS fallback", flush=True)
+        return raw_mp3, words, "gtts"
+    except Exception as exc:
+        print(f"[voice.py] WARN line {idx} gTTS fallback failed: {exc}", flush=True)
+
+    # Tier 3: espeak-ng fallback if available on runner
+    raw_espeak = temp_dir / f"espeak_{idx}.wav"
+    try:
+        words = synthesize_line_espeak(text, raw_espeak)
+        print(f"[voice.py] INFO line {idx} synthesized via espeak fallback", flush=True)
+        return raw_espeak, words, "espeak"
+    except Exception as exc:
+        print(f"[voice.py] WARN line {idx} espeak fallback failed: {exc}", flush=True)
+
+    # Tier 4: Synthetic safety net so pipeline never crashes
+    print(f"[voice.py] WARN line {idx} falling back to synthetic pulse (last edge err: {last_err})", flush=True)
+    raw_syn = temp_dir / f"syn_{idx}.wav"
+    _, words = synthesize_line_synthetic(text, raw_syn, target_dur, idx)
+    return raw_syn, words, "synthetic-fallback"
+
+
+def trim_line_audio_and_align_words(raw_path, trimmed_wav_path, raw_words, line_text):
     lead_trim = 0.0
     if raw_words and raw_words[0]["start"] > 0.065:
         lead_trim = max(0.0, raw_words[0]["start"] - 0.03)
@@ -127,8 +201,30 @@ def trim_line_audio_and_align_words(raw_path, trimmed_wav_path, raw_words, line_
         "pcm_s16le",
         str(trimmed_wav_path),
     ])
-    run_cmd(cmd, f"trim line audio {raw_path}")
-    trimmed_dur = probe_duration(trimmed_wav_path)
+
+    try:
+        run_cmd(cmd, f"trim line audio {raw_path}")
+        trimmed_dur = probe_duration(trimmed_wav_path)
+        if trimmed_dur < 0.12:
+            raise RuntimeError(f"Trimmed clip too short ({trimmed_dur:.3f}s)")
+    except Exception as exc:
+        print(f"[voice.py] WARN trim failed ({exc}); using raw normalized audio", flush=True)
+        lead_trim = 0.0
+        run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(raw_path),
+                "-af",
+                "apad=pad_dur=0.03,aformat=sample_rates=48000:channel_layouts=stereo",
+                "-c:a",
+                "pcm_s16le",
+                str(trimmed_wav_path),
+            ],
+            f"normalize raw audio {raw_path}",
+        )
+        trimmed_dur = probe_duration(trimmed_wav_path)
 
     aligned_words = []
     if raw_words:
@@ -150,7 +246,6 @@ def trim_line_audio_and_align_words(raw_path, trimmed_wav_path, raw_words, line_
 
 
 def synthesize_line_synthetic(text, out_wav_path, target_line_dur, line_idx):
-    # Clean resonant speech-cadence formant pulse for offline CI smoke tests
     freq_base = 135 + (line_idx % 3) * 12
     expr = (
         f"0.16*sin(2*PI*{freq_base}*t)"
@@ -177,7 +272,6 @@ def synthesize_line_synthetic(text, out_wav_path, target_line_dur, line_idx):
 
 
 def build_atempo_chain(factor):
-    """Build valid chained FFmpeg atempo filters for arbitrary positive speed factor."""
     filters = []
     remaining = float(factor)
     while remaining > 2.0:
@@ -209,7 +303,6 @@ def master_broadcast_audio(
     cliffhanger_start,
     temp_dir,
 ):
-    # 1. Process voice narration stem: highpass, broadcast compression, EBU R128 loudness
     voice_master_wav = temp_dir / "voice_master.wav"
     run_cmd(
         [
@@ -231,7 +324,6 @@ def master_broadcast_audio(
         "voice broadcast chain",
     )
 
-    # 2. Synthesize dark cinematic superhero tension bed (sub drone + filtered texture + slow pulse)
     bed_wav = temp_dir / "tension_bed.wav"
     fade_out_start = max(1.0, total_duration - 1.2)
     bed_expr = (
@@ -268,8 +360,6 @@ def master_broadcast_audio(
         "synthesize tension bed",
     )
 
-    # 3. Synthesize micro-SFX building blocks via FFmpeg filters
-    # 3a. Deep sub-bass hook drop (0.45s) placed at 0.15s
     hook_drop_wav = temp_dir / "sfx_hook_drop.wav"
     run_cmd(
         [
@@ -288,7 +378,6 @@ def master_broadcast_audio(
         "synthesize hook drop SFX",
     )
 
-    # 3b. Crisp low whoosh/thump accent (0.26s) for major shot boundaries
     whoosh_wav = temp_dir / "sfx_whoosh.wav"
     run_cmd(
         [
@@ -317,7 +406,6 @@ def master_broadcast_audio(
         "synthesize whoosh thump SFX",
     )
 
-    # 3c. Subtle tension riser (1.8s) leading into the final cliffhanger line
     riser_dur = min(1.8, max(0.6, cliffhanger_start))
     riser_start = max(0.0, cliffhanger_start - riser_dur)
     riser_wav = temp_dir / "sfx_riser.wav"
@@ -348,7 +436,6 @@ def master_broadcast_audio(
         "synthesize cliffhanger riser SFX",
     )
 
-    # 4. Assemble all micro-SFX onto an exact-duration timeline, then sidechain-duck bed and final-mix
     cmd = [
         "ffmpeg",
         "-y",
@@ -362,7 +449,6 @@ def master_broadcast_audio(
         str(riser_wav),
     ]
 
-    # Pick up to 6 distinct major shot transitions (skip shot 0)
     transition_times = [t for t in shot_starts[1:] if 0.7 < t < total_duration - 0.5]
     if len(transition_times) > 6:
         step = len(transition_times) / 6.0
@@ -438,20 +524,25 @@ async def build_voiceover_and_mix(
     with tempfile.TemporaryDirectory(prefix="e616_voice_") as tmp:
         temp_dir = Path(tmp)
         raw_line_clips = []
+        engines_used = set()
         total_words = sum(max(1, len(re.split(r"\s+", str(l).strip()))) for l in lines)
         synthetic_word_dur = (TARGET_DURATION - 0.85) / max(1, total_words)
 
         for idx, line_text in enumerate(lines):
             text = str(line_text).strip()
             trimmed_wav = temp_dir / f"trimmed_{idx}.wav"
+            w_count = max(1, len(re.split(r"\s+", text)))
+            target_dur = max(1.6, w_count * synthetic_word_dur)
+
             if synthetic:
-                w_count = max(1, len(re.split(r"\s+", text)))
-                target_dur = max(1.6, w_count * synthetic_word_dur)
                 dur, words = synthesize_line_synthetic(text, trimmed_wav, target_dur, idx)
+                engines_used.add("synthetic-offline")
             else:
-                raw_mp3 = temp_dir / f"raw_{idx}.mp3"
-                raw_words = await synthesize_line_edge_tts(text, raw_mp3, voice, rate, pitch)
-                dur, words = trim_line_audio_and_align_words(raw_mp3, trimmed_wav, raw_words, text)
+                raw_audio, raw_words, engine_name = await synthesize_line_resilient(
+                    text, temp_dir, idx, voice, rate, pitch, target_dur
+                )
+                engines_used.add(engine_name)
+                dur, words = trim_line_audio_and_align_words(raw_audio, trimmed_wav, raw_words, text)
 
             raw_line_clips.append({
                 "index": idx,
@@ -461,7 +552,6 @@ async def build_voiceover_and_mix(
                 "words": words,
             })
 
-        # Compute brisk inter-line gaps (0.03s..0.08s) and raw total duration
         gaps = []
         for idx in range(len(raw_line_clips)):
             preset = shots[idx].get("preset", "panelAction") if idx < len(shots) else "panelAction"
@@ -473,14 +563,11 @@ async def build_voiceover_and_mix(
         gap_sum = sum(gaps)
         unscaled_total = opener_pad + speech_sum + gap_sum + tail_pad
 
-        # Fit strictly into 46.0s - 54.0s
         speed_factor = 1.0
         if unscaled_total > MAX_TOTAL_DURATION:
             avail_speech_and_gaps = MAX_TOTAL_DURATION - 0.55 - opener_pad - tail_pad
             speed_factor = max(1.0, (speech_sum + gap_sum) / max(10.0, avail_speech_and_gaps))
         elif unscaled_total < MIN_TOTAL_DURATION:
-            # First absorb minor deficit with comfortable closing hold up to 1.2s,
-            # then gently adjust tempo down toward 0.90 if needed.
             extra_needed = MIN_TOTAL_DURATION - unscaled_total + 0.6
             if extra_needed <= 1.2:
                 tail_pad += extra_needed
@@ -489,12 +576,10 @@ async def build_voiceover_and_mix(
                 remaining_target = MIN_TOTAL_DURATION + 0.5 - opener_pad - tail_pad
                 speed_factor = max(0.84, (speech_sum + gap_sum) / max(10.0, remaining_target))
 
-        # Apply speed scaling cleanly per clip if needed so timeline & word timings match 100%
         timeline_lines = []
         cursor = opener_pad
         concat_inputs = []
 
-        # Leading opener silence
         opener_wav = temp_dir / "opener_silence.wav"
         run_cmd(
             [
@@ -582,7 +667,6 @@ async def build_voiceover_and_mix(
                 concat_inputs.append(gap_wav)
                 cursor += gap_sec
 
-        # Ensure final total duration lands strictly in [46.0, 54.0]
         projected_total = cursor + tail_pad
         if projected_total < MIN_TOTAL_DURATION:
             tail_pad += MIN_TOTAL_DURATION - projected_total + 0.25
@@ -606,7 +690,6 @@ async def build_voiceover_and_mix(
         )
         concat_inputs.append(tail_wav)
 
-        # Concatenate voice timeline via FFmpeg concat demuxer
         concat_list = temp_dir / "concat.txt"
         concat_list.write_text(
             "\n".join(f"file '{p.as_posix()}'" for p in concat_inputs),
@@ -647,7 +730,7 @@ async def build_voiceover_and_mix(
 
         final_audio_dur = probe_duration(out_audio_path)
         payload = {
-            "voice": "synthetic-offline" if synthetic else voice,
+            "voice": ",".join(sorted(engines_used)) if engines_used else voice,
             "rate": rate,
             "pitch": pitch,
             "synthetic": bool(synthetic),
@@ -685,7 +768,8 @@ def main():
     )
     print(
         f"[voice.py] Mastered {payload['total_duration']:.2f}s audio -> {args.out_audio} "
-        f"({len(payload['lines'])} lines, synthetic={payload['synthetic']})"
+        f"({len(payload['lines'])} lines, engine={payload['voice']})",
+        flush=True,
     )
 
 
