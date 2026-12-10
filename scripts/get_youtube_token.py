@@ -2,12 +2,12 @@
 Generate a YouTube OAuth2 refresh token for the Earth-616-Explained Brand Account.
 
 Usage:
-  1. Using environment variables (or interactive prompt if omitted):
+1. Using environment variables (or interactive prompt if omitted):
        set GOOGLE_CLIENT_ID=...
        set GOOGLE_CLIENT_SECRET=...
        python scripts/get_youtube_token.py
 
-  2. Or using a downloaded Google OAuth Desktop client_secret JSON file:
+2. Or using a downloaded Google OAuth Desktop client_secret JSON file:
        python scripts/get_youtube_token.py --client-secrets client_secret.json
 """
 
@@ -21,6 +21,7 @@ EXPECTED_CHANNEL_NAME = "Earth-616-Explained"
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
 ]
 
 
@@ -106,14 +107,4 @@ def main():
 
     if channel_title.lower() != EXPECTED_CHANNEL_NAME.lower():
         print(
-            f"\nWARNING: Authenticated Channel Title {channel_title!r} does NOT match "
-            f"{EXPECTED_CHANNEL_NAME!r}!\n"
-            f"Do NOT save this token for production. Re-run 'python scripts/get_youtube_token.py' "
-            f"and pick the '{EXPECTED_CHANNEL_NAME}' Brand Account on the Google account picker screen.\n"
-        )
-    else:
-        print(f"\nVerified Brand Account match: {channel_title} ({channel_id}). Ready for GitHub Secrets!\n")
-
-
-if __name__ == "__main__":
-    main()
+            f"\n
