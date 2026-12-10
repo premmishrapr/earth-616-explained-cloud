@@ -288,6 +288,9 @@ def build_atempo_chain(factor):
 def choose_interline_gap(line_idx, total_lines, shot_preset):
     if line_idx >= total_lines - 1:
         return 0.0
+    # 0.36s dramatic dead-silence beat right before the Mid-Video Re-Hook
+    if total_lines >= 5 and line_idx == (total_lines // 2) - 1:
+        return 0.36
     if line_idx == 0:
         return 0.045
     if shot_preset in ("characterClash", "cliffhangerPanel", "cosmicReveal"):
@@ -301,6 +304,7 @@ def master_broadcast_audio(
     total_duration,
     shot_starts,
     cliffhanger_start,
+    rehook_start,
     temp_dir,
 ):
     voice_master_wav = temp_dir / "voice_master.wav"
@@ -378,6 +382,29 @@ def master_broadcast_audio(
         "synthesize hook drop SFX",
     )
 
+    # Deep double-thump heartbeat ("lub-dub") for the 0.36s dead-silence twist moment
+    heartbeat_wav = temp_dir / "sfx_heartbeat.wav"
+    hb_expr = (
+        "0.65*sin(2*PI*58*max(0,t-0.02))*exp(-24*max(0,t-0.02))*gte(t,0.02)"
+        "+0.92*sin(2*PI*46*max(0,t-0.17))*exp(-19*max(0,t-0.17))*gte(t,0.17)"
+    )
+    run_cmd(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"aevalsrc={hb_expr}:s={SAMPLE_RATE}:d=0.38",
+            "-af",
+            "lowpass=f=160,afade=t=in:st=0:d=0.01,afade=t=out:st=0.30:d=0.08,aformat=sample_rates=48000:channel_layouts=stereo",
+            "-c:a",
+            "pcm_s16le",
+            str(heartbeat_wav),
+        ],
+        "synthesize heartbeat SFX",
+    )
+
     whoosh_wav = temp_dir / "sfx_whoosh.wav"
     run_cmd(
         [
@@ -447,9 +474,16 @@ def master_broadcast_audio(
         str(hook_drop_wav),
         "-i",
         str(riser_wav),
+        "-i",
+        str(heartbeat_wav),
     ]
 
-    transition_times = [t for t in shot_starts[1:] if 0.7 < t < total_duration - 0.5]
+    # Skip whoosh right on the rehook cut so the dead-silence + heartbeat hits cleanly
+    transition_times = [
+        t for t in shot_starts[1:]
+        if 0.7 < t < total_duration - 0.5
+        and (rehook_start is None or abs(t - rehook_start) > 0.25)
+    ]
     if len(transition_times) > 6:
         step = len(transition_times) / 6.0
         transition_times = [transition_times[int(i * step)] for i in range(6)]
@@ -463,8 +497,14 @@ def master_broadcast_audio(
         f"[3:a]adelay={int(round(riser_start * 1000))}|{int(round(riser_start * 1000))},volume=0.38[riser]",
     ]
     sfx_labels = ["[silence]", "[hook]", "[riser]"]
+
+    if rehook_start is not None and rehook_start > 1.0:
+        hb_ms = max(0, int(round((rehook_start - 0.36) * 1000)))
+        filter_parts.append(f"[4:a]adelay={hb_ms}|{hb_ms},volume=0.82[hb]")
+        sfx_labels.append("[hb]")
+
     for idx, t_sec in enumerate(transition_times):
-        input_idx = 4 + idx
+        input_idx = 5 + idx
         ms = max(0, int(round((t_sec - 0.06) * 1000)))
         lbl = f"[wh{idx}]"
         filter_parts.append(f"[{input_idx}:a]adelay={ms}|{ms},volume=0.32{lbl}")
@@ -474,9 +514,21 @@ def master_broadcast_audio(
         "".join(sfx_labels) + f"amix=inputs={len(sfx_labels)}:normalize=0:dropout_transition=0[sfxbus]"
     )
     filter_parts.append("[0:a]asplit=2[v_sc][v_mix]")
-    filter_parts.append(
-        "[1:a][v_sc]sidechaincompress=threshold=0.018:ratio=7:attack=12:release=260:makeup=1[bed_ducked]"
-    )
+
+    if rehook_start is not None and rehook_start > 1.0:
+        mute_s = max(0.0, rehook_start - 0.36)
+        mute_e = rehook_start + 0.02
+        filter_parts.append(
+            "[1:a][v_sc]sidechaincompress=threshold=0.018:ratio=7:attack=12:release=260:makeup=1[bed_sc]"
+        )
+        filter_parts.append(
+            f"[bed_sc]volume=volume=0:enable='between(t,{mute_s:.4f},{mute_e:.4f})'[bed_ducked]"
+        )
+    else:
+        filter_parts.append(
+            "[1:a][v_sc]sidechaincompress=threshold=0.018:ratio=7:attack=12:release=260:makeup=1[bed_ducked]"
+        )
+
     filter_parts.append(
         "[v_mix][bed_ducked][sfxbus]amix=inputs=3:normalize=0:dropout_transition=0,"
         "alimiter=limit=0.89:attack=3:release=50,"
@@ -718,6 +770,7 @@ async def build_voiceover_and_mix(
 
         shot_starts = [l["start"] for l in timeline_lines]
         cliffhanger_start = timeline_lines[-1]["start"]
+        rehook_start = timeline_lines[len(timeline_lines) // 2]["start"] if len(timeline_lines) >= 5 else None
 
         master_broadcast_audio(
             voice_concat_wav=voice_concat_wav,
@@ -725,6 +778,7 @@ async def build_voiceover_and_mix(
             total_duration=total_duration,
             shot_starts=shot_starts,
             cliffhanger_start=cliffhanger_start,
+            rehook_start=rehook_start,
             temp_dir=temp_dir,
         )
 
