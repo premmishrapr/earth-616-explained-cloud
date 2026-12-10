@@ -877,7 +877,7 @@ def build_youtube_service():
     creds = Credentials(
         token=None,
         refresh_token=refresh_token,
-        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+        token_uri="https://oauth2.googleapis.com/token",
         client_id=client_id,
         client_secret=client_secret,
     )
