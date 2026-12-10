@@ -107,4 +107,14 @@ def main():
 
     if channel_title.lower() != EXPECTED_CHANNEL_NAME.lower():
         print(
-            f"\n
+            f"\nWARNING: Authenticated Channel Title {channel_title!r} does NOT match "
+            f"{EXPECTED_CHANNEL_NAME!r}!\n"
+            f"Do NOT save this token for production. Re-run 'python scripts/get_youtube_token.py' "
+            f"and pick the '{EXPECTED_CHANNEL_NAME}' Brand Account on the Google account picker screen.\n"
+        )
+    else:
+        print(f"\nVerified Brand Account match: {channel_title} ({channel_id}). Ready for GitHub Secrets!\n")
+
+
+if __name__ == "__main__":
+    main()
