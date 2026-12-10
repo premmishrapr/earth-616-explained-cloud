@@ -57,10 +57,10 @@ IST_TZ = _load_tz("Asia/Kolkata", timezone(timedelta(hours=5, minutes=30), name=
 
 DEFAULT_GEMINI_MODELS = [
     "gemini-2.5-flash",
-    "gemini-3.0-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
 ]
-RETRY_DELAYS = [2, 4, 6]
+RETRY_DELAYS = [5, 12, 25]
 
 ALLOWED_THEMES = {
     "doom_emerald",
@@ -158,7 +158,6 @@ def resolve_primary_characters(primary_chars_str, registry, fallback_text=""):
         norm = normalize_token(item)
         matched_key = lookup.get(norm)
         if not matched_key:
-            # Substring check against registry names/aliases for slight phrasing variations
             for candidate_norm, candidate_key in lookup.items():
                 if candidate_norm and (candidate_norm == norm or (len(norm) >= 4 and norm in candidate_norm)):
                     matched_key = candidate_key
@@ -169,7 +168,6 @@ def resolve_primary_characters(primary_chars_str, registry, fallback_text=""):
                 allowed_keys.append(matched_key)
                 character_metadata[matched_key] = registry[matched_key]
         else:
-            # Preserve exact canonical character from sheet without substituting a wrong character
             dyn_key = slug_key(item)
             if dyn_key and dyn_key not in allowed_keys:
                 allowed_keys.append(dyn_key)
@@ -323,7 +321,6 @@ def select_episode_row(rows, target_sr_no=""):
             if row_sr == sr_filter:
                 selected_idx = i
                 break
-            # Handle numeric formatting differences like "1" vs "1.0"
             try:
                 if float(row_sr) == float(sr_filter):
                     selected_idx = i
@@ -357,7 +354,6 @@ def select_episode_row(rows, target_sr_no=""):
 
 
 def update_sheet_published(sheets_service, sheet_id, tab_name, row_number, video_id, video_url, published_at_est):
-    # Update Status (G) separately and J:L together so H (Notes) and I (Primary Characters) stay untouched
     sheets_service.spreadsheets().values().batchUpdate(
         spreadsheetId=sheet_id,
         body={
@@ -381,6 +377,7 @@ def build_gemini_prompt(row, allowed_keys, character_metadata, part_num, total_p
         f'- "{k}": {character_metadata[k]["display_name"]}'
         for k in allowed_keys
     )
+    lead_display = character_metadata[allowed_keys[0]]["display_name"]
     next_part_block = (
         f"Next Part Context (MUST tease this exact twist in the final line):\n"
         f"- Part: {next_part_context['part']}\n"
@@ -393,8 +390,8 @@ def build_gemini_prompt(row, allowed_keys, character_metadata, part_num, total_p
         )
     )
 
-    return f"""You are the head writer and comic-panel director for the US YouTube Shorts channel "Earth-616-Explained".
-Write an intense, canon-accurate Marvel Earth-616 comic breakdown script for this exact episode:
+    return f"""You are the head writer and viral YouTube Shorts director for the US channel "Earth-616-Explained".
+Write a high-retention, canon-accurate Marvel Earth-616 comic breakdown script engineered for 65%+ Stayed-to-Watch and 75%+ Average View Duration:
 
 Episode Details:
 - Sr. No.: {row['Sr. No.']}
@@ -412,25 +409,35 @@ You may ONLY select `character_key` and optional `secondary_character_key` from 
 {char_list_desc}
 NEVER output any character key outside this list!
 
-STRICT STORYTELLING RULES:
-1. Output 7 to 9 crisp spoken lines in `lines`, totaling 118 to 138 words (46 to 53 seconds when read briskly).
-2. Line 0 MUST be an explosive standalone comic-lore hook (0-3s scroll-stopper). NEVER start with "Welcome to", "In this video", "Hey guys", "Today we", or "In Part".
-3. Stick strictly to Earth-616 Marvel Comics canon for this exact storyline and part.
-4. Part-Wise Cliffhanger: If Part {part_num} < {total_parts}, the final line MUST tease the exact event from Next Part Context. If Part {part_num} == {total_parts}, deliver a punchy finale verdict and ask viewers which comic saga to cover next.
-5. `arc_theme`: choose one of ["doom_emerald", "scarlet_chaos", "gamma_horror", "cosmic_infinity", "symbiote_abyss", "classic_marvel"] (recommended: "{default_theme}").
-6. `shots`: exact 1-to-1 array matching `lines` (same length, `lineIndex` 0..N-1). Each shot object has:
-   - `lineIndex`: integer
-   - `preset`: one of ["comicSplash", "panelAction", "characterClash", "originFlashback", "cosmicReveal", "cliffhangerPanel"]
-   - `character_key`: MUST be from the allowed list above
-   - `secondary_character_key`: optional string from the allowed list above (use only for `characterClash` when two distinct allowed characters are present)
-   - `caption_box`: short uppercase comic narrator box (3-7 words)
-   - `sfx_word`: optional classic comic SFX (e.g., "DOOM!", "KRAKOOM!", "SNAP!", "SHING!", "THOOM!") or ""
-   - `headline`: punchy uppercase panel headline (MAX 42 chars)
-   - `issue_tag`: format "{row['Series Name'].upper()} • {row['Year'] or 'EARTH-616'}"
-7. `thumbnail_hook`: 3 to 5 bold uppercase words for the 9:16 comic cover thumbnail.
-8. `youtube_title`: High-CTR curiosity title UNDER 88 chars including `(Part {part_num})` and `#shorts`.
-9. `youtube_description`: 2-3 sentence hooky lore summary (do not omit the summary; standard channel disclaimer footer will be preserved/appended).
-10. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
+STRICT 3-STAGE RETENTION HOOK ARCHITECTURE (MANDATORY):
+1. Length & Pacing: Output EXACTLY 8 to 10 punchy spoken lines in `lines`, totaling 85 to 108 words total (35 to 42 seconds when spoken briskly; max 10-13 words per line). Zero filler, zero slow buildup.
+2. **STAGE 1 — Opening Hook (Line 0, 0-2s scroll-stopper):**
+   - MUST name the iconic Marvel character or threat (e.g., "{lead_display}", "Doctor Doom", "Mephisto", "Spider-Man", "Thanos", "Galactus") within the FIRST 4 WORDS.
+   - NEVER open with obscure names alone (like "Young Victor" or "In Latveria") or weak intros ("Welcome to", "In this video", "Hey guys", "Today we", "In Part").
+   - Start mid-action with a shocking contradiction or high-stakes fact (e.g., "Doctor Doom wasn't born a villain—his own mother traded his soul to the Devil.").
+   - Pair Shot 0 with `comicSplash` or `characterClash` for an immediate iconic visual at frame 0.
+3. **Lines 1-3 (Rapid Escalation):** Fast, concrete Earth-616 canon stakes driving straight toward the mid-video twist.
+4. **STAGE 2 — Mid-Video Re-Hook (Line 4, ~13-16s pattern-interrupt):**
+   - Right before viewer attention drops, hit a sharp twist, contradiction, or sudden escalation (e.g., "But here's what Marvel fans forget—...", "Then he made a mistake even the Avengers couldn't undo...").
+   - Pair Shot 4 with a high-impact visual preset (`characterClash` or `cosmicReveal`) so both eyes and ears reset.
+5. **Lines 5 to N-2 (Climax Payoff):** Deliver the shocking canon payoff of the mid-video twist with vivid comic details.
+6. **STAGE 3 — Ending Hook / Cliffhanger (Final Line, ~35-40s):**
+   - If Part {part_num} < {total_parts}, tease the EXACT event from Next Part Context with an open curiosity loop.
+   - If Part {part_num} == {total_parts}, deliver a chilling finale verdict and ask viewers which Marvel saga to break down next.
+7. `arc_theme`: choose one of ["doom_emerald", "scarlet_chaos", "gamma_horror", "cosmic_infinity", "symbiote_abyss", "classic_marvel"] (recommended: "{default_theme}").
+8. `shots`: exact 1-to-1 array matching `lines` (same length, `lineIndex` 0..N-1). Each shot object has:
+  - `lineIndex`: integer
+  - `preset`: one of ["comicSplash", "panelAction", "characterClash", "originFlashback", "cosmicReveal", "cliffhangerPanel"]
+  - `character_key`: MUST be from the allowed list above
+  - `secondary_character_key`: optional string from the allowed list above (use only for `characterClash` when two distinct allowed characters are present)
+  - `caption_box`: short uppercase comic narrator box (2-6 words)
+  - `sfx_word`: optional classic comic SFX (e.g., "DOOM!", "KRAKOOM!", "SNAP!", "SHING!", "THOOM!") or ""
+  - `headline`: punchy uppercase panel headline (MAX 42 chars)
+  - `issue_tag`: format "{row['Series Name'].upper()} • {row['Year'] or 'EARTH-616'}"
+9. `thumbnail_hook`: 3 to 5 bold uppercase words for the 9:16 comic cover thumbnail.
+10. `youtube_title`: High-CTR curiosity title UNDER 88 chars including `(Part {part_num})` and `#shorts`.
+11. `youtube_description`: 2-3 sentence hooky lore summary (standard channel disclaimer footer will be preserved/appended).
+12. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
 
 Return ONLY valid JSON matching this exact top-level schema:
 {{
@@ -459,7 +466,7 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
     series = row["Series Name"] or "Marvel Saga"
     topic = row["Topic"] or series
     year = row["Year"] or "Earth-616"
-    notes = row["Notes"] or f"a turning point in {series} ({year})"
+    notes = row["Notes"] or f"a brutal turning point in {series} ({year})"
     lead_key = allowed_keys[0]
     lead_name = character_metadata[lead_key]["display_name"]
     second_key = allowed_keys[1] if len(allowed_keys) > 1 else lead_key
@@ -468,8 +475,8 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
     third_name = character_metadata[third_key]["display_name"]
 
     notes_clean = notes.strip().rstrip(".!?")
-    if len(notes_clean) > 105:
-        notes_clean = notes_clean[:102].rsplit(" ", 1)[0].rstrip(",;:-")
+    if len(notes_clean) > 78:
+        notes_clean = notes_clean[:75].rsplit(" ", 1)[0].rstrip(",;:-")
     notes_lower_lead = (
         notes_clean[:1].lower() + notes_clean[1:]
         if notes_clean and not notes_clean.startswith(("Latveria", "Earth", "New York", "Asgard", "Titan", "Krakoa", "Marvel"))
@@ -479,28 +486,26 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
     if part_num < total_parts:
         if next_part_context and next_part_context.get("topic"):
             closing_line = (
-                f"Next in Part {part_num + 1}, {next_part_context['topic']} ignites everything {lead_name} tried to bury, "
-                f"so follow now before the next issue drops."
+                f"And in Part {part_num + 1}, {next_part_context['topic']} shatters everything {lead_name} built."
             )
         else:
             closing_line = (
-                f"Next in Part {part_num + 1}, {lead_name}'s obsession escalates into full-scale war across Earth-616, "
-                f"so follow now so you do not miss what breaks next."
+                f"And in Part {part_num + 1}, {lead_name}'s obsession sparks a war Earth-616 cannot survive."
             )
     else:
         closing_line = (
-            f"That final move sealed {series} in Earth-616 history forever, and now tell me which Marvel comic saga "
-            f"we should break down next."
+            f"That move sealed {series} forever—which Marvel comic saga should we break down next?"
         )
 
+    # 8 tight lines (~95 words) with Opening Hook (0), Mid-Video Re-Hook (4), and Cliffhanger (7)
     lines = [
-        f"Before {lead_name} ever ruled an empire, one brutal tragedy inside {series} rewrote Earth-616 history forever.",
-        f"In {year}, {topic} dragged {lead_name} into a desperate gambit where survival demanded crossing every moral line.",
-        f"Inside the lore, {notes_lower_lead}, turning survival into relentless obsession.",
-        f"Every alliance fractured the moment {second_name} entered the shadows with a secret agenda nobody predicted.",
-        f"Across dark battlefields and forbidden rituals, {lead_name} refused to kneel even when defeat seemed guaranteed.",
-        f"Then {third_name} forced a shattering choice that scarred both body and soul inside canonical Marvel continuity.",
-        f"Nothing in Earth-616 stayed the same once that fateful bargain echoed beyond mortal reach.",
+        f"{lead_name} wasn't born a monster—one brutal betrayal in {series} rewrote Earth-616.",
+        f"In {year}, {topic} forced {lead_name} to cross every forbidden line.",
+        f"Canon reveals {notes_lower_lead}, turning survival into pure obsession.",
+        f"Every alliance shattered the second {second_name} stepped out of the shadows.",
+        f"But here's the twist most Marvel fans forget—{lead_name} never begged for mercy.",
+        f"Instead, {third_name} triggered a dark gambit that scarred Marvel continuity forever.",
+        f"One desperate bargain echoed far beyond mortal reach—and nothing stayed the same.",
         closing_line,
     ]
 
@@ -509,30 +514,30 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         "originFlashback",
         "panelAction",
         "characterClash" if len(allowed_keys) > 1 else "panelAction",
-        "panelAction",
         "cosmicReveal",
         "characterClash" if len(allowed_keys) > 2 else "panelAction",
+        "panelAction",
         "cliffhangerPanel",
     ]
-    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "", "SNAP!", "DOOM!", ""]
+    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "SNAP!", "DOOM!", "", ""]
     captions = [
         f"{year} • EARTH-616 CANON",
         "THE ORIGIN IGNITES",
         "FORBIDDEN POWER",
-        "A DANGEROUS ALLIANCE",
-        "NO TURNING BACK",
-        "THE SHATTERING CHOICE",
-        "HISTORY REWRITTEN",
+        "SHATTERED ALLIANCE",
+        "THE HIDDEN TWIST",
+        "THE DARK GAMBIT",
+        "CANON REWRITTEN",
         f"PART {part_num + 1} TEASE" if part_num < total_parts else "FINAL VERDICT",
     ]
     headlines = [
-        f"{lead_name.upper()} BEGINS",
+        f"{lead_name.upper()} UNLEASHED",
         topic.upper()[:42],
         "THE SECRET PACT",
-        f"{lead_name.upper()} & {second_name.upper()}"[:42],
-        "THE DARK GAMBIT",
+        f"{lead_name.upper()} VS {second_name.upper()}"[:42],
+        "WHAT FANS FORGET",
         f"{third_name.upper()} STRIKES"[:42],
-        "CANON SHATTERED",
+        "HISTORY SHATTERED",
         "WHAT HAPPENS NEXT?" if part_num < total_parts else "THE SAGA FINALE",
     ]
 
@@ -598,7 +603,7 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     )
 
     lines = [str(x).strip() for x in (raw_script.get("lines") or []) if str(x).strip()]
-    if len(lines) < 7 or len(lines) > 9:
+    if len(lines) < 7 or len(lines) > 11:
         lines = fallback["lines"]
 
     # Enforce scroll-stopping hook on Line 0 (no weak intros)
@@ -619,9 +624,9 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
         if "next" not in final_lower and "which" not in final_lower and "comment" not in final_lower:
             lines[-1] = fallback["lines"][-1]
 
-    # Enforce word count sweet spot (~118-138 words, hard guard 95-155 words)
+    # Enforce tight 35-42s word count sweet spot (~85-108 words, hard guard 70-128 words)
     word_count = sum(len(re.findall(r"\S+", l)) for l in lines)
-    if word_count < 95 or word_count > 160:
+    if word_count < 70 or word_count > 128:
         lines = fallback["lines"]
 
     # Validate arc_theme
@@ -633,13 +638,25 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     allowed_set = set(allowed_keys)
     series_upper = (row["Series Name"] or "EARTH-616").upper()
     default_issue_tag = f"{series_upper} • {row['Year'] or 'EARTH-616'}".strip(" •")
+    rehook_idx = len(lines) // 2
 
     validated_shots = []
     for idx in range(len(lines)):
         src = raw_shots[idx] if idx < len(raw_shots) and isinstance(raw_shots[idx], dict) else {}
         preset = str(src.get("preset") or "").strip()
         if preset not in ALLOWED_PRESETS:
-            preset = "comicSplash" if idx == 0 else ("cliffhangerPanel" if idx == len(lines) - 1 else "panelAction")
+            if idx == 0:
+                preset = "comicSplash"
+            elif idx == rehook_idx:
+                preset = "characterClash" if len(allowed_keys) > 1 else "cosmicReveal"
+            elif idx == len(lines) - 1:
+                preset = "cliffhangerPanel"
+            else:
+                preset = "panelAction"
+
+        # Guarantee Shot 0 is high-impact immediately at frame 0
+        if idx == 0 and preset not in {"comicSplash", "characterClash"}:
+            preset = "comicSplash"
 
         char_key = str(src.get("character_key") or "").strip()
         if char_key not in allowed_set:
@@ -686,7 +703,6 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     if "#shorts" not in yt_title.lower():
         yt_title = f"{yt_title} #shorts"
     if len(yt_title) >= 88:
-        # Cleanly shorten prefix while keeping (Part X) #shorts
         suffix = f" {part_marker} #shorts"
         stripped = re.sub(r"\(Part\s*\d+\)", "", yt_title, flags=re.IGNORECASE)
         stripped = re.sub(r"#shorts", "", stripped, flags=re.IGNORECASE).strip(" :-|")
@@ -857,7 +873,7 @@ def build_youtube_service():
     creds = Credentials(
         token=None,
         refresh_token=refresh_token,
-        token_uri="https://oauth2.googleapis.com/token",
+        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
         client_id=client_id,
         client_secret=client_secret,
     )
@@ -914,7 +930,7 @@ def upload_video_and_thumbnail(youtube, script_data, video_path, thumb_path, pri
             print(f"[orchestrate] YouTube upload progress: {int(status.progress() * 100)}%")
 
     video_id = response["id"]
-    video_url = f"https://www.youtube.com/shorts/{video_id}"
+    video_url = f"[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){video_id}"
     print(f"[orchestrate] Uploaded Short ({privacy_status}): {video_url}")
 
     if thumb_path.exists():
@@ -993,7 +1009,7 @@ def find_or_create_playlist_and_insert(youtube, series_name, video_id, privacy_s
 
 
 def run_subprocess(cmd, desc):
-    print(f"[orchestrate] Running {desc}: {' '.join(cmd)}")
+    print(f"[orchestrate] Running {desc}: {' '.join(cmd)}", flush=True)
     proc = subprocess.run(cmd, cwd=str(ROOT_DIR))
     if proc.returncode != 0:
         raise RuntimeError(f"{desc} failed with exit code {proc.returncode}")
@@ -1234,3 +1250,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
