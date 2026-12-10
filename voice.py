@@ -385,9 +385,9 @@ def master_broadcast_audio(
     # Deep double-thump heartbeat ("lub-dub") for the 0.36s dead-silence twist moment
     heartbeat_wav = temp_dir / "sfx_heartbeat.wav"
     hb_expr = (
-        "0.65*sin(2*PI*58*max(0,t-0.02))*exp(-24*max(0,t-0.02))*gte(t,0.02)"
-        "+0.92*sin(2*PI*46*max(0,t-0.17))*exp(-19*max(0,t-0.17))*gte(t,0.17)"
-    )
+    "0.65*sin(2*PI*58*(t-0.02))*exp(-24*(t-0.02))*((t-0.02+abs(t-0.02))/(2*abs(t-0.02)+0.0001))"
+    "+0.92*sin(2*PI*46*(t-0.17))*exp(-19*(t-0.17))*((t-0.17+abs(t-0.17))/(2*abs(t-0.17)+0.0001))"
+)
     run_cmd(
         [
             "ffmpeg",
