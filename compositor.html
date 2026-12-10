@@ -289,7 +289,61 @@
         return imgs[shotIdx % imgs.length];
       }
 
-      function drawPanelCharacters(shot, shotIdx, localTime, shotDur, isRehook) {
+      function drawThreatLevelMeter(px, py, panelW, globalProg, timeSec) {
+        const pal = state.palette;
+        const pct = Math.round(lerp(14, 99, easeOutCubic(globalProg)));
+        const isCritical = pct >= 80;
+        const pulse = isCritical ? 0.5 + 0.5 * Math.sin(timeSec * 14) : 0;
+
+        const mw = 236;
+        const mh = 62;
+        const mx = px + panelW - mw - 18;
+        const my = py + 18;
+
+        ctx.save();
+        ctx.fillStyle = "rgba(5, 8, 16, 0.88)";
+        ctx.fillRect(mx, my, mw, mh);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = isCritical ? "#EF4444" : pal.gold;
+        ctx.strokeRect(mx, my, mw, mh);
+
+        ctx.fillStyle = isCritical ? "#FCA5A5" : "#E2E8F0";
+        ctx.font = `900 17px ${FONT_SANS}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText("THREAT LEVEL", mx + 12, my + 20);
+
+        ctx.fillStyle = isCritical ? "#EF4444" : pal.gold;
+        ctx.font = `900 22px ${FONT_COMIC}`;
+        ctx.textAlign = "right";
+        ctx.fillText(`${pct}%`, mx + mw - 12, my + 20);
+
+        const barX = mx + 12;
+        const barY = my + 38;
+        const barW = mw - 24;
+        const barH = 14;
+        ctx.fillStyle = "#1E293B";
+        ctx.fillRect(barX, barY, barW, barH);
+
+        const fillGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+        fillGrad.addColorStop(0, pal.primary);
+        fillGrad.addColorStop(0.6, pal.gold);
+        fillGrad.addColorStop(1, "#DC2626");
+        ctx.fillStyle = fillGrad;
+        ctx.fillRect(barX, barY, barW * (pct / 100), barH);
+
+        if (isCritical) {
+          ctx.fillStyle = `rgba(255, 255, 255, ${0.28 * pulse})`;
+          ctx.fillRect(barX, barY, barW * (pct / 100), barH);
+        }
+
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#000000";
+        ctx.strokeRect(barX, barY, barW, barH);
+        ctx.restore();
+      }
+
+      function drawPanelCharacters(shot, shotIdx, localTime, shotDur, isRehook, globalProg, timeSec) {
         const pal = state.palette;
         const shotProg = clamp(localTime / Math.max(0.5, shotDur), 0, 1);
 
@@ -298,7 +352,11 @@
         const panelW = WIDTH - 112;
         const panelH = 928;
 
-        // Impact shake: stronger & longer on Mid-Video Re-Hook and Opening Hook
+        // First 1.5s Redacted/Blur Reveal Window
+        const isRedacted = timeSec < 1.5;
+        const isRevealPop = timeSec >= 1.5 && timeSec < 1.72;
+
+        // Impact shake: Re-Hook, Opening, or 1.5s Un-Blur Reveal
         let shakeX = 0;
         let shakeY = 0;
         const shakeDur = isRehook ? 0.28 : 0.17;
@@ -308,12 +366,17 @@
           const amp = decay * baseAmp;
           shakeX = Math.sin(localTime * 210) * amp;
           shakeY = Math.cos(localTime * 260) * amp * 0.75;
+        } else if (isRevealPop) {
+          const decay = 1 - (timeSec - 1.5) / 0.22;
+          shakeX = Math.sin(timeSec * 240) * decay * 14;
+          shakeY = Math.cos(timeSec * 290) * decay * 10;
         }
 
-        // Subtle punch-zoom slam on Re-Hook and Opening Hook
         let punchZoom = 0;
         if (isRehook && localTime < 0.26) {
           punchZoom = (1 - easeOutCubic(localTime / 0.26)) * 0.09;
+        } else if (isRevealPop) {
+          punchZoom = (1 - easeOutCubic((timeSec - 1.5) / 0.22)) * 0.08;
         } else if (shotIdx === 0 && localTime < 0.18) {
           punchZoom = (1 - easeOutCubic(localTime / 0.18)) * 0.05;
         }
@@ -327,9 +390,8 @@
         ctx.fillRect(px + 14, py + 16, panelW, panelH);
         ctx.restore();
 
-        // Outer comic gutter flashes gold on Re-Hook impact
         ctx.save();
-        ctx.fillStyle = (isRehook && localTime < 0.24) ? pal.gold : "#F8FAFC";
+        ctx.fillStyle = ((isRehook && localTime < 0.24) || isRevealPop) ? pal.gold : "#F8FAFC";
         ctx.fillRect(px - 8, py - 8, panelW + 16, panelH + 16);
         ctx.lineWidth = 10;
         ctx.strokeStyle = "#000000";
@@ -353,6 +415,11 @@
           : null;
 
         const isClash = shot.preset === "characterClash" && secondaryImg && shot.secondary_character_key !== shot.character_key;
+
+        // Apply dramatic mystery blur during first 1.5s
+        if (isRedacted) {
+          ctx.filter = "blur(16px) contrast(1.25) brightness(0.82)";
+        }
 
         if (isClash) {
           const tilt = 120;
@@ -390,6 +457,8 @@
             drawImageCover(secondaryImg, px + panelW * 0.36, py, panelW * 0.68, panelH, z2, pan2X, -shotProg * 14, 0.24);
           }
           ctx.restore();
+
+          ctx.filter = "none";
 
           ctx.save();
           const steps = 12;
@@ -443,6 +512,8 @@
             drawImageCover(primaryImg, px, py, panelW, panelH, zoom, panX, panY, 0.24);
           }
 
+          ctx.filter = "none";
+
           if (shot.preset === "originFlashback") {
             ctx.fillStyle = "rgba(180, 120, 40, 0.16)";
             ctx.fillRect(px, py, panelW, panelH);
@@ -453,6 +524,28 @@
             ctx.fillStyle = cGlow;
             ctx.fillRect(px, py, panelW, panelH);
           }
+        }
+
+        // Bold Redacted Stamp during first 1.5s
+        if (isRedacted) {
+          const stampText = String((state.script && state.script.redacted_stamp) || "TOO DARK FOR MCU").toUpperCase().slice(0, 24);
+          const stampScale = timeSec < 0.22 ? 0.5 + 0.5 * easeOutBack(timeSec / 0.22) : 1.0 + 0.03 * Math.sin(timeSec * 14);
+          ctx.save();
+          ctx.translate(px + panelW * 0.5, py + panelH * 0.5);
+          ctx.rotate(-0.14);
+          ctx.scale(stampScale, stampScale);
+
+          ctx.fillStyle = "rgba(15, 2, 4, 0.82)";
+          ctx.fillRect(-350, -76, 700, 152);
+          ctx.lineWidth = 10;
+          ctx.strokeStyle = "#EF4444";
+          ctx.strokeRect(-350, -76, 700, 152);
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "#FCA5A5";
+          ctx.strokeRect(-338, -64, 676, 128);
+
+          drawComicStrokeText(stampText, 0, 4, `900 66px ${FONT_COMIC}`, "#EF4444", "#000000", 10, "center");
+          ctx.restore();
         }
 
         const botFade = ctx.createLinearGradient(px, py + panelH - 180, px, py + panelH);
@@ -484,6 +577,9 @@
         ctx.fillText(tagLabel, tagX + 18, tagY + 21);
         ctx.restore();
 
+        // Live Threat Level Meter in top-right of panel
+        drawThreatLevelMeter(px, py, panelW, globalProg, timeSec);
+
         ctx.lineWidth = 8;
         ctx.strokeStyle = "#000000";
         ctx.strokeRect(px, py, panelW, panelH);
@@ -493,17 +589,15 @@
         return { px, py, panelW, panelH };
       }
 
-      function drawImpactFlash(shotIdx, localTime, isRehook) {
+      function drawImpactFlash(shotIdx, localTime, isRehook, timeSec) {
         const pal = state.palette;
         if (isRehook && localTime >= 0 && localTime < 0.28) {
           const decay = Math.pow(1 - localTime / 0.28, 2);
           ctx.save();
-          // Crisp white-gold comic flash across the frame
           ctx.fillStyle = "#FFFFFF";
           ctx.globalAlpha = 0.52 * decay;
           ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-          // High-contrast radial burst ring in theme gold
           const burst = ctx.createRadialGradient(WIDTH * 0.5, 730, 120, WIDTH * 0.5, 730, 960);
           burst.addColorStop(0, "rgba(255,255,255,0)");
           burst.addColorStop(0.75, pal.gold);
@@ -512,11 +606,19 @@
           ctx.globalAlpha = 0.34 * decay;
           ctx.fillRect(0, 0, WIDTH, HEIGHT);
           ctx.restore();
-        } else if (shotIdx === 0 && localTime >= 0 && localTime < 0.16) {
-          const decay = Math.pow(1 - localTime / 0.16, 2);
+        } else if (timeSec >= 1.5 && timeSec < 1.76) {
+          // Un-blur reveal flash at 1.5s
+          const decay = Math.pow(1 - (timeSec - 1.5) / 0.26, 2);
           ctx.save();
           ctx.fillStyle = "#FFFFFF";
-          ctx.globalAlpha = 0.24 * decay;
+          ctx.globalAlpha = 0.48 * decay;
+          ctx.fillRect(0, 0, WIDTH, HEIGHT);
+          ctx.restore();
+        } else if (shotIdx === 0 && localTime >= 0 && localTime < 0.14) {
+          const decay = Math.pow(1 - localTime / 0.14, 2);
+          ctx.save();
+          ctx.fillStyle = "#FFFFFF";
+          ctx.globalAlpha = 0.20 * decay;
           ctx.fillRect(0, 0, WIDTH, HEIGHT);
           ctx.restore();
         }
@@ -631,10 +733,10 @@
         ctx.scale(lerp(0.92, 1.0, pop), lerp(0.92, 1.0, pop));
 
         const font = `900 26px ${FONT_SANS}`;
-        const lines = wrapLines(text, 640, font).slice(0, 2);
+        const lines = wrapLines(text, 560, font).slice(0, 2);
         ctx.font = font;
         const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 200);
-        const bw = Math.min(760, maxLineW + 44);
+        const bw = Math.min(640, maxLineW + 44);
         const bh = lines.length * 32 + 24;
 
         ctx.fillStyle = "#000000";
@@ -674,7 +776,7 @@
 
         const rightSide = shotIdx % 2 === 0;
         const sx = rightSide ? 810 : 270;
-        const sy = 408;
+        const sy = 428;
         const angle = rightSide ? -0.14 : 0.12;
 
         ctx.save();
@@ -896,11 +998,11 @@
         const isRehook = state.lines.length >= 5 && lineIdx === Math.floor(state.lines.length / 2);
 
         drawBackgroundLayer(t, globalProg, shotProgress);
-        drawPanelCharacters(shot, lineIdx, localTime, shotDur, isRehook);
+        drawPanelCharacters(shot, lineIdx, localTime, shotDur, isRehook, globalProg, t);
         drawMarvelHeaderHUD(shot, t, state.totalDuration);
         drawNarratorCaptionBox(shot, localTime);
         drawComicSfx(shot, lineIdx, localTime);
-        drawImpactFlash(lineIdx, localTime, isRehook);
+        drawImpactFlash(lineIdx, localTime, isRehook, t);
         drawViralCaptions(line, t);
         drawBottomBrandStrip();
 
