@@ -18,9 +18,9 @@ BACKUP_EDGE_VOICES = [
     "en-GB-RyanNeural",
 ]
 
-MIN_TOTAL_DURATION = 46.0
-MAX_TOTAL_DURATION = 54.0
-TARGET_DURATION = 49.5
+MIN_TOTAL_DURATION = 34.0
+MAX_TOTAL_DURATION = 43.0
+TARGET_DURATION = 38.5
 SAMPLE_RATE = 48000
 
 
@@ -289,10 +289,10 @@ def choose_interline_gap(line_idx, total_lines, shot_preset):
     if line_idx >= total_lines - 1:
         return 0.0
     if line_idx == 0:
-        return 0.06
+        return 0.045
     if shot_preset in ("characterClash", "cliffhangerPanel", "cosmicReveal"):
-        return 0.075
-    return 0.045
+        return 0.06
+    return 0.035
 
 
 def master_broadcast_audio(
