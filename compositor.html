@@ -107,7 +107,7 @@
         script: null,
         lines: [],
         shots: [],
-        totalDuration: 48.0,
+        totalDuration: 38.5,
         fps: 24,
         palette: ARC_PALETTES.classic_marvel,
         coverImg: null,
@@ -238,7 +238,6 @@
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-        // Slow parallax Comic Cover backdrop
         if (state.coverImg) {
           ctx.save();
           ctx.globalAlpha = 0.24;
@@ -249,7 +248,6 @@
           ctx.restore();
         }
 
-        // Theme color wash & vignette
         const radial = ctx.createRadialGradient(WIDTH * 0.5, HEIGHT * 0.38, 90, WIDTH * 0.5, HEIGHT * 0.42, 980);
         radial.addColorStop(0, pal.primary + "38");
         radial.addColorStop(0.55, pal.bgMid + "B8");
@@ -257,7 +255,6 @@
         ctx.fillStyle = radial;
         ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-        // Ben-Day halftone pattern overlay
         if (state.halftonePattern) {
           ctx.save();
           ctx.translate((timeSec * 6) % 24, (timeSec * 4) % 24);
@@ -266,7 +263,6 @@
           ctx.restore();
         }
 
-        // Radial comic speed-lines at slow parallax speed
         ctx.save();
         ctx.translate(WIDTH * 0.5, 740);
         const speedRot = timeSec * 0.03 + shotProgress * 0.05;
@@ -293,51 +289,58 @@
         return imgs[shotIdx % imgs.length];
       }
 
-      function drawPanelCharacters(shot, shotIdx, localTime, shotDur) {
+      function drawPanelCharacters(shot, shotIdx, localTime, shotDur, isRehook) {
         const pal = state.palette;
         const shotProg = clamp(localTime / Math.max(0.5, shotDur), 0, 1);
 
-        // Panel geometry
         const panelX = 56;
         const panelY = 266;
         const panelW = WIDTH - 112;
         const panelH = 928;
 
-        // 4-frame impact shake at start of cut (at 24 FPS => 0.167s)
+        // Impact shake: stronger & longer on Mid-Video Re-Hook and Opening Hook
         let shakeX = 0;
         let shakeY = 0;
-        if (localTime >= 0 && localTime < 0.17) {
-          const amp = (1 - localTime / 0.17) * (shot.preset === "characterClash" ? 13 : 8);
-          shakeX = Math.sin(localTime * 190) * amp;
-          shakeY = Math.cos(localTime * 240) * amp * 0.7;
+        const shakeDur = isRehook ? 0.28 : 0.17;
+        if (localTime >= 0 && localTime < shakeDur) {
+          const decay = 1 - localTime / shakeDur;
+          const baseAmp = isRehook ? 20 : (shotIdx === 0 ? 12 : (shot.preset === "characterClash" ? 13 : 8));
+          const amp = decay * baseAmp;
+          shakeX = Math.sin(localTime * 210) * amp;
+          shakeY = Math.cos(localTime * 260) * amp * 0.75;
+        }
+
+        // Subtle punch-zoom slam on Re-Hook and Opening Hook
+        let punchZoom = 0;
+        if (isRehook && localTime < 0.26) {
+          punchZoom = (1 - easeOutCubic(localTime / 0.26)) * 0.09;
+        } else if (shotIdx === 0 && localTime < 0.18) {
+          punchZoom = (1 - easeOutCubic(localTime / 0.18)) * 0.05;
         }
 
         const px = panelX + shakeX;
         const py = panelY + shakeY;
 
-        // Hard comic offset drop shadow
         ctx.save();
         ctx.fillStyle = "#000000";
         ctx.globalAlpha = 0.78;
         ctx.fillRect(px + 14, py + 16, panelW, panelH);
         ctx.restore();
 
-        // White/cream outer comic gutter & heavy black ink frame
+        // Outer comic gutter flashes gold on Re-Hook impact
         ctx.save();
-        ctx.fillStyle = "#F8FAFC";
+        ctx.fillStyle = (isRehook && localTime < 0.24) ? pal.gold : "#F8FAFC";
         ctx.fillRect(px - 8, py - 8, panelW + 16, panelH + 16);
         ctx.lineWidth = 10;
         ctx.strokeStyle = "#000000";
         ctx.strokeRect(px - 8, py - 8, panelW + 16, panelH + 16);
         ctx.restore();
 
-        // Clip inside panel
         ctx.save();
         ctx.beginPath();
         ctx.rect(px, py, panelW, panelH);
         ctx.clip();
 
-        // Panel inner backdrop gradient
         const innerGrad = ctx.createLinearGradient(px, py, px + panelW, py + panelH);
         innerGrad.addColorStop(0, pal.bgMid);
         innerGrad.addColorStop(1, "#04060B");
@@ -352,12 +355,10 @@
         const isClash = shot.preset === "characterClash" && secondaryImg && shot.secondary_character_key !== shot.character_key;
 
         if (isClash) {
-          // Diagonal ink-cut split panel
           const tilt = 120;
           const midTopX = px + panelW * 0.5 + tilt * 0.5;
           const midBotX = px + panelW * 0.5 - tilt * 0.5;
 
-          // Left fighter
           ctx.save();
           ctx.beginPath();
           ctx.moveTo(px, py);
@@ -367,14 +368,13 @@
           ctx.closePath();
           ctx.clip();
 
-          const z1 = 1.08 + shotProg * 0.1;
+          const z1 = 1.08 + shotProg * 0.1 + punchZoom;
           const pan1X = lerp(-18, 12, shotProg);
           if (primaryImg) {
             drawImageCover(primaryImg, px - 40, py, panelW * 0.68, panelH, z1, pan1X, -shotProg * 14, 0.24);
           }
           ctx.restore();
 
-          // Right fighter
           ctx.save();
           ctx.beginPath();
           ctx.moveTo(midTopX, py);
@@ -384,14 +384,13 @@
           ctx.closePath();
           ctx.clip();
 
-          const z2 = 1.08 + shotProg * 0.1;
+          const z2 = 1.08 + shotProg * 0.1 + punchZoom;
           const pan2X = lerp(18, -12, shotProg);
           if (secondaryImg) {
             drawImageCover(secondaryImg, px + panelW * 0.36, py, panelW * 0.68, panelH, z2, pan2X, -shotProg * 14, 0.24);
           }
           ctx.restore();
 
-          // Jagged lightning divider between fighters
           ctx.save();
           const steps = 12;
           ctx.beginPath();
@@ -411,7 +410,6 @@
           ctx.stroke();
           ctx.restore();
 
-          // VS Clash emblem
           ctx.save();
           const vsX = px + panelW * 0.5;
           const vsY = py + panelH * 0.5;
@@ -428,25 +426,23 @@
           drawComicStrokeText("VS", 0, 2, `900 38px ${FONT_COMIC}`, pal.gold, "#000000", 6, "center");
           ctx.restore();
         } else {
-          // Single canonical character hero panel with dynamic preset motion
-          let zoom = 1.04 + shotProg * 0.12;
+          let zoom = 1.04 + shotProg * 0.12 + punchZoom;
           let panX = Math.sin(shotIdx * 1.7 + shotProg * 1.2) * 18;
           let panY = -shotProg * 16;
 
           if (shot.preset === "comicSplash") {
-            zoom = 1.02 + easeOutCubic(shotProg) * 0.16;
+            zoom = 1.02 + easeOutCubic(shotProg) * 0.16 + punchZoom;
           } else if (shot.preset === "cliffhangerPanel") {
-            zoom = 1.06 + shotProg * 0.18;
+            zoom = 1.06 + shotProg * 0.18 + punchZoom;
             panY = -shotProg * 24;
           } else if (shot.preset === "originFlashback") {
-            zoom = 1.12 - shotProg * 0.07;
+            zoom = 1.12 - shotProg * 0.07 + punchZoom;
           }
 
           if (primaryImg) {
             drawImageCover(primaryImg, px, py, panelW, panelH, zoom, panX, panY, 0.24);
           }
 
-          // Preset lighting treatments
           if (shot.preset === "originFlashback") {
             ctx.fillStyle = "rgba(180, 120, 40, 0.16)";
             ctx.fillRect(px, py, panelW, panelH);
@@ -459,7 +455,6 @@
           }
         }
 
-        // Bottom panel cinematic gradient + character canon nameplate
         const botFade = ctx.createLinearGradient(px, py + panelH - 180, px, py + panelH);
         botFade.addColorStop(0, "rgba(0,0,0,0)");
         botFade.addColorStop(1, "rgba(4,6,12,0.88)");
@@ -489,7 +484,6 @@
         ctx.fillText(tagLabel, tagX + 18, tagY + 21);
         ctx.restore();
 
-        // Inner heavy ink outline
         ctx.lineWidth = 8;
         ctx.strokeStyle = "#000000";
         ctx.strokeRect(px, py, panelW, panelH);
@@ -497,6 +491,35 @@
         ctx.restore();
 
         return { px, py, panelW, panelH };
+      }
+
+      function drawImpactFlash(shotIdx, localTime, isRehook) {
+        const pal = state.palette;
+        if (isRehook && localTime >= 0 && localTime < 0.28) {
+          const decay = Math.pow(1 - localTime / 0.28, 2);
+          ctx.save();
+          // Crisp white-gold comic flash across the frame
+          ctx.fillStyle = "#FFFFFF";
+          ctx.globalAlpha = 0.52 * decay;
+          ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+          // High-contrast radial burst ring in theme gold
+          const burst = ctx.createRadialGradient(WIDTH * 0.5, 730, 120, WIDTH * 0.5, 730, 960);
+          burst.addColorStop(0, "rgba(255,255,255,0)");
+          burst.addColorStop(0.75, pal.gold);
+          burst.addColorStop(1, pal.primary);
+          ctx.fillStyle = burst;
+          ctx.globalAlpha = 0.34 * decay;
+          ctx.fillRect(0, 0, WIDTH, HEIGHT);
+          ctx.restore();
+        } else if (shotIdx === 0 && localTime >= 0 && localTime < 0.16) {
+          const decay = Math.pow(1 - localTime / 0.16, 2);
+          ctx.save();
+          ctx.fillStyle = "#FFFFFF";
+          ctx.globalAlpha = 0.24 * decay;
+          ctx.fillRect(0, 0, WIDTH, HEIGHT);
+          ctx.restore();
+        }
       }
 
       function drawMarvelHeaderHUD(shot, timeSec, totalDuration) {
@@ -509,7 +532,6 @@
         const issueTag = String(shot.issue_tag || `${seriesTitle} • ${script.year || "616"}`).toUpperCase();
         const headline = String(shot.headline || seriesTitle).toUpperCase().slice(0, 42);
 
-        // Marvel-style Corner Box (Top Left)
         const cbX = 48;
         const cbY = 50;
         const cbW = 166;
@@ -540,13 +562,11 @@
         ctx.fillText("EXPLAINED", cbX + cbW / 2, cbY + 140);
         ctx.restore();
 
-        // Top Right Issue Banner + Progress + Countdown
         const hdrX = cbX + cbW + 18;
         const hdrY = cbY;
         const hdrW = WIDTH - 48 - hdrX;
 
         ctx.save();
-        // Top tag pill: SERIES NAME • PART X OF Y
         ctx.fillStyle = "#000000";
         ctx.fillRect(hdrX + 6, hdrY + 6, hdrW, 44);
         ctx.fillStyle = pal.gold;
@@ -561,7 +581,6 @@
         ctx.textBaseline = "middle";
         ctx.fillText(`${seriesTitle} • ${partBadge}`.slice(0, 38), hdrX + 16, hdrY + 23);
 
-        // Countdown timer inside right edge of top pill
         const rem = Math.max(0, Math.ceil(totalDuration - timeSec));
         const remStr = `00:${String(rem).padStart(2, "0")}`;
         ctx.fillStyle = "#090D16";
@@ -571,7 +590,6 @@
         ctx.textAlign = "center";
         ctx.fillText(remStr, hdrX + hdrW - 51, hdrY + 23);
 
-        // Issue tag + Headline bar
         ctx.fillStyle = "#090D16";
         ctx.fillRect(hdrX, hdrY + 54, hdrW, 76);
         ctx.lineWidth = 4;
@@ -587,7 +605,6 @@
         ctx.font = `900 28px ${FONT_COMIC}`;
         ctx.fillText(headline, hdrX + 16, hdrY + 108);
 
-        // Progress Bar
         const barY = hdrY + 142;
         const prog = clamp(timeSec / Math.max(1, totalDuration), 0, 1);
         ctx.fillStyle = "#1E293B";
@@ -666,7 +683,6 @@
         ctx.rotate(angle);
         ctx.scale(scale, scale);
 
-        // Starburst polygon behind SFX
         ctx.fillStyle = pal.badge;
         ctx.strokeStyle = "#000000";
         ctx.lineWidth = 6;
@@ -720,7 +736,6 @@
         const chunk = words.slice(chunkIdx * chunkSize, (chunkIdx + 1) * chunkSize);
         const localActiveIdx = activeWordIdx - chunkIdx * chunkSize;
 
-        // Render up to 2 rows (max 2-3 words per row) inside safe lower-third zone y ~ 1270..1510
         const font = `900 72px ${FONT_COMIC}`;
         ctx.save();
         ctx.font = font;
@@ -832,7 +847,7 @@
         state.script = config.script;
         state.lines = config.lines.lines || [];
         state.shots = config.script.shots || [];
-        state.totalDuration = Number(config.lines.total_duration || 48.0);
+        state.totalDuration = Number(config.lines.total_duration || 38.5);
         state.fps = Number(config.lines.fps || 24);
 
         const themeName = config.script.arc_theme || "classic_marvel";
@@ -878,12 +893,14 @@
         const shotDur = Math.max(0.5, shotEnd - shotStart);
         const localTime = Math.max(0, t - shotStart);
         const shotProgress = clamp(localTime / shotDur, 0, 1);
+        const isRehook = state.lines.length >= 5 && lineIdx === Math.floor(state.lines.length / 2);
 
         drawBackgroundLayer(t, globalProg, shotProgress);
-        drawPanelCharacters(shot, lineIdx, localTime, shotDur);
+        drawPanelCharacters(shot, lineIdx, localTime, shotDur, isRehook);
         drawMarvelHeaderHUD(shot, t, state.totalDuration);
         drawNarratorCaptionBox(shot, localTime);
         drawComicSfx(shot, lineIdx, localTime);
+        drawImpactFlash(lineIdx, localTime, isRehook);
         drawViralCaptions(line, t);
         drawBottomBrandStrip();
 
@@ -904,7 +921,6 @@
 
         drawBackgroundLayer(0.5, 0.25, 0.5);
 
-        // Full-bleed dramatic comic character showcase
         ctx.save();
         const px = 44;
         const py = 180;
@@ -926,7 +942,6 @@
           drawImageCover(leadImg, px, py, pw, ph, 1.06, 0, 0, 0.22);
         }
 
-        // Dramatic bottom & top lighting vignette
         const vig = ctx.createLinearGradient(0, py + ph * 0.45, 0, py + ph);
         vig.addColorStop(0, "rgba(0,0,0,0)");
         vig.addColorStop(0.65, "rgba(4,6,12,0.86)");
@@ -941,7 +956,6 @@
         ctx.strokeRect(px, py, pw, ph);
         ctx.restore();
 
-        // Top classic issue strip
         ctx.save();
         ctx.fillStyle = pal.badge;
         ctx.fillRect(44, 54, WIDTH - 88, 96);
@@ -960,7 +974,6 @@
         );
         ctx.restore();
 
-        // Huge 3-5 word curiosity hook
         const rawHook = String(
           script.thumbnail_hook || state.shots[0]?.headline || seriesTitle
         )
@@ -975,7 +988,6 @@
           drawComicStrokeText(hookLines[i], WIDTH / 2, baseHookY + i * 116, `900 106px ${FONT_COMIC}`, fill, "#000000", 16, "center");
         }
 
-        // Series ribbon under hook
         ctx.save();
         const rw = 740;
         const rh = 64;
