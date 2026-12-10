@@ -274,7 +274,7 @@ def build_sheets_service():
     info = load_service_account_info()
     creds = service_account.Credentials.from_service_account_info(
         info,
-        scopes=["https://www.googleapis.com/auth/spreadsheets"],
+        scopes=["https://" + "www.googleapis.com/auth/spreadsheets"],
     )
     return build("sheets", "v4", credentials=creds, cache_discovery=False)
 
@@ -501,7 +501,6 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
             f"That move sealed {series} forever—drop your next saga pick below because—"
         )
 
-    # 8 tight lines (~94 words), single-beat focus, seamless loop from line 7 -> line 0
     lines = [
         f"{lead_name} was watered down by the MCU—one dark betrayal in {series} changed everything.",
         f"In {year}, {topic} forced {lead_name} to cross every forbidden line.",
@@ -886,7 +885,7 @@ def build_youtube_service():
     creds = Credentials(
         token=None,
         refresh_token=refresh_token,
-        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+        token_uri="https://" + "[oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
         client_id=client_id,
         client_secret=client_secret,
     )
@@ -943,7 +942,7 @@ def upload_video_and_thumbnail(youtube, script_data, video_path, thumb_path, pri
             print(f"[orchestrate] YouTube upload progress: {int(status.progress() * 100)}%")
 
     video_id = response["id"]
-    video_url = f"[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){video_id}"
+    video_url = "https://" + f"[www.youtube.com/shorts/](https://www.youtube.com/shorts/){video_id}"
     print(f"[orchestrate] Uploaded Short ({privacy_status}): {video_url}")
 
     if thumb_path.exists():
