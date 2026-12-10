@@ -437,7 +437,8 @@ STRICT 3-STAGE RETENTION HOOK ARCHITECTURE (MANDATORY):
 9. `thumbnail_hook`: 3 to 5 bold uppercase words for the 9:16 comic cover thumbnail.
 10. `youtube_title`: High-CTR curiosity title UNDER 88 chars including `(Part {part_num})` and `#shorts`.
 11. `youtube_description`: 2-3 sentence hooky lore summary (standard channel disclaimer footer will be preserved/appended).
-12. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
+12. `debate_comment`: ONE short, spicy, polarizing Marvel fan debate question (MAX 140 chars, ending with 👇) to post as the first comment so viewers argue in the comments while the Short loops (e.g., "Be honest — could Doctor Doom beat Thanos without prep time? 👇").
+13. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
 
 Return ONLY valid JSON matching this exact top-level schema:
 {{
@@ -458,6 +459,7 @@ Return ONLY valid JSON matching this exact top-level schema:
   ],
   "youtube_title": "...",
   "youtube_description": "...",
+  "debate_comment": "...",
   "tags": ["..."]
 }}"""
 
@@ -497,7 +499,6 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
             f"That move sealed {series} forever—which Marvel comic saga should we break down next?"
         )
 
-    # 8 tight lines (~95 words) with Opening Hook (0), Mid-Video Re-Hook (4), and Cliffhanger (7)
     lines = [
         f"{lead_name} wasn't born a monster—one brutal betrayal in {series} rewrote Earth-616.",
         f"In {year}, {topic} forced {lead_name} to cross every forbidden line.",
@@ -575,6 +576,11 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         f"Discover the key turning point involving {', '.join(character_metadata[k]['display_name'] for k in allowed_keys[:3])}."
     )
 
+    if len(allowed_keys) > 1 and second_name != lead_name:
+        debate_comment = f"Be honest — was {lead_name} actually justified against {second_name} here, or did they go too far? 👇"
+    else:
+        debate_comment = f"Be honest — is {lead_name} the greatest character in Earth-616 history, or overrated? Drop your take 👇"
+
     return {
         "arc_theme": default_theme,
         "thumbnail_hook": f"{lead_name.upper()} SECRET ORIGIN"[:34],
@@ -582,6 +588,7 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         "shots": shots,
         "youtube_title": base_title,
         "youtube_description": f"{summary}\n\n{DESCRIPTION_FOOTER}",
+        "debate_comment": debate_comment[:160],
         "tags": [
             "earth-616-explained",
             "marvel comics",
@@ -606,12 +613,10 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     if len(lines) < 7 or len(lines) > 11:
         lines = fallback["lines"]
 
-    # Enforce scroll-stopping hook on Line 0 (no weak intros)
     line0_lower = lines[0].lower()
     if any(line0_lower.startswith(bad) for bad in FORBIDDEN_OPENERS):
         lines[0] = fallback["lines"][0]
 
-    # Enforce cliffhanger / finale rule on final line
     if part_num < total_parts and next_part_context:
         nxt_topic = str(next_part_context.get("topic") or "").strip()
         if nxt_topic:
@@ -624,16 +629,13 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
         if "next" not in final_lower and "which" not in final_lower and "comment" not in final_lower:
             lines[-1] = fallback["lines"][-1]
 
-    # Enforce tight 35-42s word count sweet spot (~85-108 words, hard guard 70-128 words)
     word_count = sum(len(re.findall(r"\S+", l)) for l in lines)
     if word_count < 70 or word_count > 128:
         lines = fallback["lines"]
 
-    # Validate arc_theme
     raw_theme = str(raw_script.get("arc_theme") or "").strip()
     arc_theme = raw_theme if raw_theme in ALLOWED_THEMES else default_theme
 
-    # Validate & enforce strict character lock on every shot
     raw_shots = raw_script.get("shots") or []
     allowed_set = set(allowed_keys)
     series_upper = (row["Series Name"] or "EARTH-616").upper()
@@ -654,7 +656,6 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
             else:
                 preset = "panelAction"
 
-        # Guarantee Shot 0 is high-impact immediately at frame 0
         if idx == 0 and preset not in {"comicSplash", "characterClash"}:
             preset = "comicSplash"
 
@@ -695,7 +696,6 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
             "issue_tag": issue_tag,
         })
 
-    # Validate YouTube title (< 88 chars, includes (Part X) and #shorts)
     yt_title = str(raw_script.get("youtube_title") or fallback["youtube_title"]).strip()
     part_marker = f"(Part {part_num})"
     if part_marker.lower() not in yt_title.lower():
@@ -709,14 +709,17 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
         avail = 87 - len(suffix)
         yt_title = f"{stripped[:avail].rstrip()}{suffix}"
 
-    # Validate description + standard footer
     yt_desc = str(raw_script.get("youtube_description") or "").strip()
     if not yt_desc:
         yt_desc = fallback["youtube_description"]
     elif "Earth-616-Explained is an independent fan-run commentary" not in yt_desc:
         yt_desc = f"{yt_desc}\n\n{DESCRIPTION_FOOTER}"
 
-    # Validate tags (10-15 unique tags)
+    debate_comment = str(raw_script.get("debate_comment") or fallback["debate_comment"]).strip()
+    if len(debate_comment) < 12:
+        debate_comment = fallback["debate_comment"]
+    debate_comment = debate_comment[:180]
+
     raw_tags = raw_script.get("tags") if isinstance(raw_script.get("tags"), list) else []
     mandatory = [
         "earth-616-explained",
@@ -761,6 +764,7 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
         "shots": validated_shots,
         "youtube_title": yt_title,
         "youtube_description": yt_desc,
+        "debate_comment": debate_comment,
         "tags": final_tags,
     }
 
@@ -942,6 +946,40 @@ def upload_video_and_thumbnail(youtube, script_data, video_path, thumb_path, pri
             print(f"[orchestrate] Warning: failed to set custom thumbnail (channel verification may be required): {exc}")
 
     return video_id, video_url
+
+
+def post_debate_comment(youtube, video_id, comment_text):
+    text = str(comment_text or "").strip()
+    if not text:
+        return None
+    try:
+        time.sleep(3)
+        resp = (
+            youtube.commentThreads()
+            .insert(
+                part="snippet",
+                body={
+                    "snippet": {
+                        "videoId": video_id,
+                        "topLevelComment": {
+                            "snippet": {
+                                "textOriginal": text,
+                            }
+                        },
+                    }
+                },
+            )
+            .execute()
+        )
+        comment_id = resp.get("id")
+        print(f"[orchestrate] Posted Auto Debate Comment ({comment_id}): {text}")
+        return comment_id
+    except Exception as exc:
+        print(
+            f"[orchestrate] Warning: could not post auto debate comment "
+            f"(re-run scripts/get_youtube_token.py with youtube.force-ssl scope): {exc}"
+        )
+        return None
 
 
 def find_or_create_playlist_and_insert(youtube, series_name, video_id, privacy_status):
@@ -1193,7 +1231,7 @@ def main():
         )
         return
 
-    # 4. Verify Channel Safety Lock, Upload to YouTube & Update Auto-Playlist / Sheet / published.json
+    # 4. Verify Channel Safety Lock, Upload to YouTube & Update Auto-Playlist / Comment / Sheet / published.json
     youtube = build_youtube_service()
     verify_youtube_channel_lock(youtube)
     video_id, video_url = upload_video_and_thumbnail(
@@ -1216,6 +1254,12 @@ def main():
         series_name=row["Series Name"],
         video_id=video_id,
         privacy_status=privacy_status,
+    )
+
+    post_debate_comment(
+        youtube=youtube,
+        video_id=video_id,
+        comment_text=script_data.get("debate_comment", ""),
     )
 
     now_est = datetime.now(EST_TZ)
