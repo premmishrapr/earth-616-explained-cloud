@@ -352,8 +352,8 @@
         const panelW = WIDTH - 112;
         const panelH = 928;
 
-        // First 1.5s Redacted/Blur Reveal Window
-        const isRedacted = timeSec < 1.5;
+        // Frame 1 must be 100% sharp & immediate at 0.0s (no 1.5s blur/fade-in)
+        const isRedacted = false;
         const isRevealPop = timeSec >= 1.5 && timeSec < 1.72;
 
         // Impact shake: Re-Hook, Opening, or 1.5s Un-Blur Reveal
@@ -373,12 +373,12 @@
         }
 
         let punchZoom = 0;
-        if (isRehook && localTime < 0.26) {
+        if (shotIdx === 0 && timeSec < 0.26) {
+          punchZoom = (1 - easeOutCubic(timeSec / 0.26)) * 0.12;
+        } else if (isRehook && localTime < 0.26) {
           punchZoom = (1 - easeOutCubic(localTime / 0.26)) * 0.09;
-        } else if (isRevealPop) {
-          punchZoom = (1 - easeOutCubic((timeSec - 1.5) / 0.22)) * 0.08;
-        } else if (shotIdx === 0 && localTime < 0.18) {
-          punchZoom = (1 - easeOutCubic(localTime / 0.18)) * 0.05;
+        } else if (localTime < 0.18) {
+          punchZoom = (1 - easeOutCubic(localTime / 0.18)) * 0.06;
         }
 
         const px = panelX + shakeX;
@@ -526,26 +526,17 @@
           }
         }
 
-        // Bold Redacted Stamp during first 1.5s
-        if (isRedacted) {
-          const stampText = String((state.script && state.script.redacted_stamp) || "TOO DARK FOR MCU").toUpperCase().slice(0, 24);
-          const stampScale = timeSec < 0.22 ? 0.5 + 0.5 * easeOutBack(timeSec / 0.22) : 1.0 + 0.03 * Math.sin(timeSec * 14);
-          ctx.save();
-          ctx.translate(px + panelW * 0.5, py + panelH * 0.5);
-          ctx.rotate(-0.14);
-          ctx.scale(stampScale, stampScale);
-
-          ctx.fillStyle = "rgba(15, 2, 4, 0.82)";
-          ctx.fillRect(-350, -76, 700, 152);
-          ctx.lineWidth = 10;
-          ctx.strokeStyle = "#EF4444";
-          ctx.strokeRect(-350, -76, 700, 152);
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = "#FCA5A5";
-          ctx.strokeRect(-338, -64, 676, 128);
-
-          drawComicStrokeText(stampText, 0, 4, `900 66px ${FONT_COMIC}`, "#EF4444", "#000000", 10, "center");
-          ctx.restore();
+        // Frame-1 bold 2-3 word hook headline flash (0.0s to 1.8s, zero black screen / zero fade-in)
+        if (shotIdx === 0 && timeSec < 1.8) {
+          const rawHook = String((state.script && state.script.redacted_stamp) || shot.headline || "TOO DARK FOR MCU");
+          const hookWords = rawHook.replace(/[^A-Z0-9 '\-]/gi, " ").trim().split(/\s+/).slice(0, 3).join(" ").toUpperCase();
+          if (hookWords) {
+            const flashAlpha = timeSec < 1.45 ? 1.0 : clamp((1.8 - timeSec) / 0.35, 0, 1);
+            ctx.save();
+            ctx.globalAlpha = flashAlpha;
+            drawComicStrokeText(hookWords, 495, 295, `900 78px ${FONT_COMIC}`, "#FACC15", "#000000", 14, "center");
+            ctx.restore();
+          }
         }
 
         const botFade = ctx.createLinearGradient(px, py + panelH - 180, px, py + panelH);
@@ -845,8 +836,8 @@
         const rows = [];
         let curRow = [];
         let curW = 0;
-        const maxRowW = 900;
-        const gapW = 24;
+        const maxRowW = 790;
+        const gapW = 22;
 
         for (let i = 0; i < chunk.length; i++) {
           const upper = String(chunk[i].word || "").toUpperCase();
@@ -862,13 +853,14 @@
         }
         if (curRow.length > 0) rows.push(curRow);
 
-        const startY = rows.length === 1 ? 1385 : 1340;
-        const lineStep = 94;
+        // Mobile-first safe zone: well above bottom 25% YouTube UI (y > 1440) and clear of right icons (x > 900)
+        const startY = rows.length === 1 ? 1275 : 1220;
+        const lineStep = 92;
 
         for (let r = 0; r < rows.length; r++) {
           const row = rows[r];
           const totalRowW = row.reduce((acc, item) => acc + item.width, 0) + Math.max(0, row.length - 1) * gapW;
-          let cursorX = WIDTH / 2 - totalRowW / 2;
+          let cursorX = Math.max(55, 490 - totalRowW / 2);
           const centerY = startY + r * lineStep;
 
           for (const item of row) {

@@ -18,9 +18,9 @@ BACKUP_EDGE_VOICES = [
     "en-GB-RyanNeural",
 ]
 
-MIN_TOTAL_DURATION = 34.0
-MAX_TOTAL_DURATION = 43.0
-TARGET_DURATION = 38.5
+MIN_TOTAL_DURATION = 20.0
+MAX_TOTAL_DURATION = 29.5
+TARGET_DURATION = 25.0
 SAMPLE_RATE = 48000
 
 
@@ -609,8 +609,8 @@ async def build_voiceover_and_mix(
             preset = shots[idx].get("preset", "panelAction") if idx < len(shots) else "panelAction"
             gaps.append(choose_interline_gap(idx, len(raw_line_clips), preset))
 
-        opener_pad = 0.14
-        tail_pad = 0.35
+        opener_pad = 0.05
+        tail_pad = 0.25
         speech_sum = sum(c["duration"] for c in raw_line_clips)
         gap_sum = sum(gaps)
         unscaled_total = opener_pad + speech_sum + gap_sum + tail_pad

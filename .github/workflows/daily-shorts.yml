@@ -2,9 +2,8 @@ name: Earth-616-Explained — Daily Comic Shorts
 
 on:
   schedule:
-    - cron: "0 22 * * *" # 5:00 PM EST / 3:30 AM IST — US Peak Slot 1
-    - cron: "30 1 * * *" # 8:30 PM EST / 7:00 AM IST — US Peak Slot 2
-    # - cron: "0 17 * * *" # Optional Slot 3: 12:00 PM EST (10:30 PM IST)
+    - cron: "0 19 * * *" # 12:30 AM IST — US Peak Slot 1
+    - cron: "0 22 * * *" # 3:30 AM IST — US Peak Slot 2
   workflow_dispatch:
     inputs:
       sr_no:

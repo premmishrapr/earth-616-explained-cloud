@@ -410,23 +410,18 @@ You may ONLY select `character_key` and optional `secondary_character_key` from 
 NEVER output any character key outside this list!
 
 VIRAL RETENTION & PSYCHOLOGY RULES (MANDATORY):
-1. **Length & Pacing:** Output EXACTLY 8 to 10 punchy spoken lines in `lines`, totaling 85 to 105 words total (35 to 41 seconds when spoken briskly; max 10-12 words per line). Zero filler, zero slow buildup.
-2. **STAGE 1 — "MCU Lied To You" Opening Hook (Line 0, 0-2s scroll-stopper):**
-   - MUST name the iconic Marvel character or threat (e.g., "{lead_display}", "Doctor Doom", "Mephisto", "Spider-Man", "Thanos", "Galactus") within the FIRST 4 WORDS.
-   - Hook casual movie fans immediately by contrasting the MCU/movies with brutal Earth-616 comic canon (e.g., "Doctor Doom was watered down by the MCU—his own mother traded his soul to the Devil.").
-   - NEVER open with obscure names alone ("Young Victor", "In Latveria") or weak intros ("Welcome to", "In this video", "Hey guys", "Today we", "In Part").
+1. **Length & Pacing:** Output EXACTLY 6 to 8 ultra-crisp spoken lines in `lines`, totaling STRICTLY 55 to 70 words (22 to 28 seconds total runtime; ~7 to 11 words per line, ~2.5 to 3.5s per shot). Zero filler, zero slow buildup.
+2. **STAGE 1 — Brutal 0-2s Hook (Line 0):**
+   - Line 0 MUST be an immediate 10 to 12 word shock statement or curiosity gap naming "{lead_display}" or the iconic Marvel character/threat in the FIRST 4 WORDS.
+   - Zero slow intros, zero "In Marvel comics...", zero background setup, zero "Welcome to", "In this video", "Hey guys", "Today we", or "In Part".
    - Pair Shot 0 with `comicSplash` or `characterClash`.
-3. **ONE KEY BEAT ONLY — ZERO PLOT OVERLOAD (Lines 1-3):**
-   - Focus strictly on ONE single dramatic conflict or turning point. NEVER cram multiple factions, side-villains, or subplots into one Short.
-   - Keep focus on MAX 2 characters/factions so the viewer never gets confused. Every line must be direct cause-and-effect action, never a Wikipedia summary.
-4. **STAGE 2 — Mid-Video Re-Hook (Line 4, ~13-16s pattern-interrupt after dead silence):**
-   - Right after a dramatic silence beat, drop a sharp twist or contradiction (e.g., "But here's what the movies hid—...", "Then he made a move even the Avengers couldn't stop...").
-   - Pair Shot 4 with `characterClash` or `cosmicReveal`.
-5. **Climax Payoff (Lines 5 to N-2):** Deliver the visceral comic-canon payoff of the twist with concrete stakes.
-6. **STAGE 3 — Seamless Infinite Loop Cliffhanger (Final Line, ~36-40s):**
-   - Engineer the final line so its last words flow GRAMMATICALLY right back into the first words of Line 0 when the Short auto-loops (ending with an em-dash `—`), while teasing Next Part Context (if Part {part_num} < {total_parts}) or the finale verdict (if Part {part_num} == {total_parts}).
-   - Example loop: Final line ends `"...and that forbidden bargain is the exact reason why—"` -> Line 0 starts `"Doctor Doom was watered down by the MCU..."`.
-7. `redacted_stamp`: 2 to 4 bold uppercase words stamped over the blurred first 1.5s reveal (e.g., "TOO DARK FOR MCU", "MCU HID THIS", "MARVEL BANNED THIS", "NEVER IN MOVIES").
+3. **ONE KEY BEAT ONLY — ZERO PLOT OVERLOAD (Lines 1 to N-2):**
+   - Focus strictly on ONE single dramatic conflict or turning point with fast cause-and-effect cuts every 2.5 to 3.5 seconds.
+   - Keep focus on MAX 2 characters/factions so the viewer never gets confused.
+4. **STAGE 2 — Final Twist / Seamless Loop (Final Line):**
+   - STRICTLY FORBID any outro, wrap-up, summary, or "subscribe/follow/comment below" CTA.
+   - End abruptly on the final twist/climax OR engineer the final line so its last words loop seamlessly right back into Line 0 (ending with an em-dash `—`).
+5. `redacted_stamp`: 2 to 3 bold uppercase hook words flashed at Frame 1 (e.g., "TOO DARK FOR MCU", "MCU HID THIS", "NEVER IN MOVIES").
 8. `arc_theme`: choose one of ["doom_emerald", "scarlet_chaos", "gamma_horror", "cosmic_infinity", "symbiote_abyss", "classic_marvel"] (recommended: "{default_theme}").
 9. `shots`: exact 1-to-1 array matching `lines` (same length, `lineIndex` 0..N-1). Each shot object has:
   - `lineIndex`: integer
@@ -438,7 +433,7 @@ VIRAL RETENTION & PSYCHOLOGY RULES (MANDATORY):
   - `headline`: punchy uppercase panel headline (MAX 42 chars)
   - `issue_tag`: format "{row['Series Name'].upper()} • {row['Year'] or 'EARTH-616'}"
 10. `thumbnail_hook`: 3 to 5 bold uppercase words for the 9:16 comic cover thumbnail.
-11. `youtube_title`: High-CTR curiosity title UNDER 88 chars including `(Part {part_num})` and `#shorts` (do NOT repeat Part number twice).
+11. `youtube_title`: Lock strictly to proven high-CTR formats ONLY: `"How [Marvel Character] [Extreme Action]... (Part {part_num}) #shorts"`, `"When [Event/Character]... (Part {part_num}) #shorts"`, or `"Why [Marvel Character] [Shocking Fact]... (Part {part_num}) #shorts"` (UNDER 88 chars, do NOT repeat Part number twice).
 12. `youtube_description`: 2-3 sentence hooky lore summary (standard channel disclaimer footer will be preserved/appended).
 13. `debate_comment`: ONE short, spicy, polarizing Marvel fan debate question (MAX 140 chars, ending with 👇) to post as the first comment so viewers argue while the Short loops.
 14. `tags`: 10 to 15 US Marvel Shorts search tags including "earth-616-explained", "marvel comics", the series name, and primary character names.
@@ -487,28 +482,18 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         else notes_clean
     )
 
-    if part_num < total_parts:
-        if next_part_context and next_part_context.get("topic"):
-            closing_line = (
-                f"And in Part {part_num + 1}, {next_part_context['topic']} proves the exact reason why—"
-            )
-        else:
-            closing_line = (
-                f"And in Part {part_num + 1}, this obsession sparks a war proving why—"
-            )
+    if part_num < total_parts and next_part_context and next_part_context.get("topic"):
+        closing_line = f"And {next_part_context['topic']} reveals the exact reason why—"
     else:
-        closing_line = (
-            f"That move sealed {series} forever—drop your next saga pick below because—"
-        )
+        closing_line = f"That forbidden strike shattered {series} forever—proving the exact reason why—"
 
+    # 6 tight lines (55-70 words), brutal 10-12 word hook, seamless loop from line 5 -> line 0
     lines = [
-        f"{lead_name} was watered down by the MCU—one dark betrayal in {series} changed everything.",
-        f"In {year}, {topic} forced {lead_name} to cross every forbidden line.",
-        f"Canon reveals {notes_lower_lead}, turning survival into pure obsession.",
-        f"Every alliance shattered the second {second_name} stepped into the battle.",
-        f"But here's what the movies hid—{lead_name} never once begged for mercy.",
-        f"Instead, that ruthless counterstrike scarred Marvel continuity forever.",
-        f"One desperate bargain echoed beyond mortal reach—and nothing stayed the same.",
+        f"{lead_name} broke Marvel's darkest rule—and the MCU hid every brutal page.",
+        f"In {year}, {topic} forced {lead_name} past the point of no return.",
+        f"Canon reveals {notes_lower_lead}, turning survival into pure war.",
+        f"Every alliance shattered the second {second_name} entered the fight.",
+        f"One ruthless strike rewrote Earth-616—and sealed their fate.",
         closing_line,
     ]
 
@@ -518,20 +503,16 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         "panelAction",
         "characterClash" if len(allowed_keys) > 1 else "panelAction",
         "cosmicReveal",
-        "characterClash" if len(allowed_keys) > 1 else "panelAction",
-        "panelAction",
         "cliffhangerPanel",
     ]
-    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "SNAP!", "DOOM!", "", ""]
+    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "SNAP!", ""]
     captions = [
         f"{year} • EARTH-616 CANON",
-        "THE ORIGIN IGNITES",
+        "POINT OF NO RETURN",
         "FORBIDDEN POWER",
         "SHATTERED ALLIANCE",
-        "WHAT MOVIES HID",
-        "THE RUTHLESS STRIKE",
         "CANON REWRITTEN",
-        f"PART {part_num + 1} TEASE" if part_num < total_parts else "FINAL VERDICT",
+        f"PART {part_num + 1} NEXT" if part_num < total_parts else "FINAL TWIST",
     ]
     headlines = [
         f"{lead_name.upper()} UNLEASHED",
@@ -539,9 +520,7 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         "THE SECRET PACT",
         f"{lead_name.upper()} VS {second_name.upper()}"[:42],
         "TOO DARK FOR MCU",
-        "NO MERCY GIVEN",
-        "HISTORY SHATTERED",
-        "WHAT HAPPENS NEXT?" if part_num < total_parts else "THE SAGA FINALE",
+        "THE FINAL TWIST",
     ]
 
     issue_tag = f"{series.upper()} • {year}".strip(" •")
@@ -613,27 +592,15 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     )
 
     lines = [str(x).strip() for x in (raw_script.get("lines") or []) if str(x).strip()]
-    if len(lines) < 7 or len(lines) > 11:
+    if len(lines) < 6 or len(lines) > 9:
         lines = fallback["lines"]
 
     line0_lower = lines[0].lower()
     if any(line0_lower.startswith(bad) for bad in FORBIDDEN_OPENERS):
         lines[0] = fallback["lines"][0]
 
-    if part_num < total_parts and next_part_context:
-        nxt_topic = str(next_part_context.get("topic") or "").strip()
-        if nxt_topic:
-            nxt_words = [w.lower() for w in re.findall(r"[A-Za-z0-9']+", nxt_topic) if len(w) > 3]
-            final_lower = lines[-1].lower()
-            if nxt_words and not any(w in final_lower for w in nxt_words):
-                lines[-1] = fallback["lines"][-1]
-    elif part_num == total_parts:
-        final_lower = lines[-1].lower()
-        if "next" not in final_lower and "which" not in final_lower and "comment" not in final_lower and "below" not in final_lower:
-            lines[-1] = fallback["lines"][-1]
-
     word_count = sum(len(re.findall(r"\S+", l)) for l in lines)
-    if word_count < 70 or word_count > 128:
+    if word_count < 48 or word_count > 78:
         lines = fallback["lines"]
 
     raw_theme = str(raw_script.get("arc_theme") or "").strip()
