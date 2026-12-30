@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 ROOT_DIR = Path(__file__).resolve().parent
 REGISTRY_PATH = ROOT_DIR / "assets" / "character_registry.json"
 PUBLISHED_PATH = ROOT_DIR / "published.json"
+LEARNINGS_PATH = ROOT_DIR / "data" / "learnings.json"
 SCRIPT_OUT_PATH = ROOT_DIR / "data" / "script.json"
 LINES_OUT_PATH = ROOT_DIR / "data" / "lines.json"
 AUDIO_OUT_PATH = ROOT_DIR / "audio" / "mix.m4a"
@@ -112,7 +113,46 @@ FORBIDDEN_OPENERS = (
     "whats up",
     "today we",
     "in part ",
+    "did you know",
+    "kya aap jaante hain",
 )
+
+
+def load_learnings(path=LEARNINGS_PATH):
+    """Safely load compact self-learning memory from data/learnings.json."""
+    if not path.exists():
+        return {"active_rules": [], "recent_mistakes": [], "winning_patterns": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[orchestrate] Warning: failed to parse {path}: {exc}. Continuing without learnings.")
+        return {"active_rules": [], "recent_mistakes": [], "winning_patterns": {}}
+    if not isinstance(raw, dict):
+        return {"active_rules": [], "recent_mistakes": [], "winning_patterns": {}}
+    active_rules = [str(r).strip() for r in (raw.get("active_rules") or []) if str(r).strip()][:12]
+    recent_mistakes = [str(m).strip() for m in (raw.get("recent_mistakes") or []) if str(m).strip()][:5]
+    winning_patterns = raw.get("winning_patterns") if isinstance(raw.get("winning_patterns"), dict) else {}
+    return {
+        "active_rules": active_rules,
+        "recent_mistakes": recent_mistakes,
+        "winning_patterns": winning_patterns,
+    }
+
+
+def format_learnings_prompt_block(learnings):
+    """Format active_rules and recent_mistakes concisely for prompt injection."""
+    rules = (learnings or {}).get("active_rules") or []
+    mistakes = (learnings or {}).get("recent_mistakes") or []
+    if not rules and not mistakes:
+        return ""
+    parts = ["SELF-LEARNING MEMORY (FROM data/learnings.json — MANDATORY):"]
+    if rules:
+        parts.append("Active Rules (follow strictly):")
+        parts.extend(f"- {r}" for r in rules)
+    if mistakes:
+        parts.append("Recent Mistakes To Avoid (why past Shorts stalled at ~1k views):")
+        parts.extend(f"- {m}" for m in mistakes)
+    return "\n".join(parts) + "\n\n"
 
 
 def is_truthy(val):
@@ -372,12 +412,22 @@ def update_sheet_published(sheets_service, sheet_id, tab_name, row_number, video
     ).execute()
 
 
-def build_gemini_prompt(row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme):
+def build_gemini_prompt(
+    row,
+    allowed_keys,
+    character_metadata,
+    part_num,
+    total_parts,
+    next_part_context,
+    default_theme,
+    learnings=None,
+):
     char_list_desc = "\n".join(
         f'- "{k}": {character_metadata[k]["display_name"]}'
         for k in allowed_keys
     )
     lead_display = character_metadata[allowed_keys[0]]["display_name"]
+    learnings_block = format_learnings_prompt_block(learnings)
     next_part_block = (
         f"Next Part Context (MUST tease this exact twist in the final line AND loop seamlessly into Line 0):\n"
         f"- Part: {next_part_context['part']}\n"
@@ -393,7 +443,7 @@ def build_gemini_prompt(row, allowed_keys, character_metadata, part_num, total_p
     return f"""You are the head writer and viral YouTube Shorts director for the US channel "Earth-616-Explained".
 Write an ultra-high-retention, canon-accurate Marvel Earth-616 comic breakdown script engineered for 65%+ Stayed-to-Watch and 100%+ Loop Retention:
 
-Episode Details:
+{learnings_block}Episode Details:
 - Sr. No.: {row['Sr. No.']}
 - Series Name: {row['Series Name']}
 - Part: {row['Part']} (parsed as Part {part_num} of {total_parts})
@@ -410,10 +460,10 @@ You may ONLY select `character_key` and optional `secondary_character_key` from 
 NEVER output any character key outside this list!
 
 VIRAL RETENTION & PSYCHOLOGY RULES (MANDATORY):
-1. **Length & Pacing:** Output EXACTLY 6 to 8 ultra-crisp spoken lines in `lines`, totaling STRICTLY 55 to 70 words (22 to 28 seconds total runtime; ~7 to 11 words per line, ~2.5 to 3.5s per shot). Zero filler, zero slow buildup.
+1. **Length & Pacing:** Output EXACTLY 8 to 11 ultra-crisp spoken lines in `lines`, totaling STRICTLY 75 to 105 words (28 to 38 seconds total runtime; ~8 to 11 words per line, ~2.5 to 3.5s per shot). Zero filler, zero slow buildup.
 2. **STAGE 1 — Brutal 0-2s Hook (Line 0):**
    - Line 0 MUST be an immediate 10 to 12 word shock statement or curiosity gap naming "{lead_display}" or the iconic Marvel character/threat in the FIRST 4 WORDS.
-   - Zero slow intros, zero "In Marvel comics...", zero background setup, zero "Welcome to", "In this video", "Hey guys", "Today we", or "In Part".
+   - Zero slow intros, zero "Did you know...", zero "Kya aap jaante hain...", zero "In Marvel comics...", zero background setup, zero "Welcome to", "In this video", "Hey guys", "Today we", or "In Part".
    - Pair Shot 0 with `comicSplash` or `characterClash`.
 3. **ONE KEY BEAT ONLY — ZERO PLOT OVERLOAD (Lines 1 to N-2):**
    - Focus strictly on ONE single dramatic conflict or turning point with fast cause-and-effect cuts every 2.5 to 3.5 seconds.
@@ -487,13 +537,16 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
     else:
         closing_line = f"That forbidden strike shattered {series} forever—proving the exact reason why—"
 
-    # 6 tight lines (55-70 words), brutal 10-12 word hook, seamless loop from line 5 -> line 0
+    # 9 tight lines (~82-102 words, 28-38s target), conflict hook first, seamless loop from final line -> line 0
     lines = [
-        f"{lead_name} broke Marvel's darkest rule—and the MCU hid every brutal page.",
-        f"In {year}, {topic} forced {lead_name} past the point of no return.",
-        f"Canon reveals {notes_lower_lead}, turning survival into pure war.",
-        f"Every alliance shattered the second {second_name} entered the fight.",
-        f"One ruthless strike rewrote Earth-616—and sealed their fate.",
+        f"{lead_name} broke Marvel's darkest rule—and the MCU hid it.",
+        f"In {year}, {topic} pushed {lead_name} past return.",
+        f"Canon shows {notes_lower_lead}.",
+        f"Every ally panicked once {second_name} entered.",
+        f"One forbidden move shattered Earth-616 in seconds.",
+        f"No backup came, and mercy vanished.",
+        f"Silence fell before {lead_name} struck again.",
+        f"That choice rewrote Marvel history forever.",
         closing_line,
     ]
 
@@ -503,14 +556,20 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         "panelAction",
         "characterClash" if len(allowed_keys) > 1 else "panelAction",
         "cosmicReveal",
+        "panelAction",
+        "characterClash" if len(allowed_keys) > 1 else "panelAction",
+        "cosmicReveal",
         "cliffhangerPanel",
     ]
-    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "SNAP!", ""]
+    sfx_pool = ["KRAKOOM!", "", "THOOM!", "SHING!", "SNAP!", "", "WHOOSH!", "BOOM!", ""]
     captions = [
         f"{year} • EARTH-616 CANON",
         "POINT OF NO RETURN",
         "FORBIDDEN POWER",
         "SHATTERED ALLIANCE",
+        "ZERO ESCAPE",
+        "NO MERCY LEFT",
+        "DEAD SILENCE",
         "CANON REWRITTEN",
         f"PART {part_num + 1} NEXT" if part_num < total_parts else "FINAL TWIST",
     ]
@@ -519,7 +578,10 @@ def build_deterministic_fallback_script(row, allowed_keys, character_metadata, p
         topic.upper()[:42],
         "THE SECRET PACT",
         f"{lead_name.upper()} VS {second_name.upper()}"[:42],
+        "ZERO ESCAPE",
+        "ALLIANCES SHATTERED",
         "TOO DARK FOR MCU",
+        "HISTORY REWRITTEN",
         "THE FINAL TWIST",
     ]
 
@@ -592,7 +654,7 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
     )
 
     lines = [str(x).strip() for x in (raw_script.get("lines") or []) if str(x).strip()]
-    if len(lines) < 6 or len(lines) > 9:
+    if len(lines) < 7 or len(lines) > 12:
         lines = fallback["lines"]
 
     line0_lower = lines[0].lower()
@@ -600,7 +662,7 @@ def sanitize_and_validate_script(raw_script, row, allowed_keys, character_metada
         lines[0] = fallback["lines"][0]
 
     word_count = sum(len(re.findall(r"\S+", l)) for l in lines)
-    if word_count < 48 or word_count > 78:
+    if word_count < 68 or word_count > 112:
         lines = fallback["lines"]
 
     raw_theme = str(raw_script.get("arc_theme") or "").strip()
@@ -762,8 +824,20 @@ def generate_script_with_gemini(row, allowed_keys, character_metadata, part_num,
 
     models_env = os.environ.get("GEMINI_MODELS", "").strip()
     models = [m.strip() for m in models_env.split(",") if m.strip()] if models_env else list(DEFAULT_GEMINI_MODELS)
+    learnings = load_learnings()
+    print(
+        f"[orchestrate] Loaded learnings memory: {len(learnings['active_rules'])} active rules, "
+        f"{len(learnings['recent_mistakes'])} recent mistakes."
+    )
     prompt = build_gemini_prompt(
-        row, allowed_keys, character_metadata, part_num, total_parts, next_part_context, default_theme
+        row,
+        allowed_keys,
+        character_metadata,
+        part_num,
+        total_parts,
+        next_part_context,
+        default_theme,
+        learnings=learnings,
     )
     client = genai.Client(api_key=api_key)
 
@@ -909,7 +983,7 @@ def upload_video_and_thumbnail(youtube, script_data, video_path, thumb_path, pri
             print(f"[orchestrate] YouTube upload progress: {int(status.progress() * 100)}%")
 
     video_id = response["id"]
-    video_url = "https://" + f"[www.youtube.com/shorts/](https://www.youtube.com/shorts/){video_id}"
+    video_url = f"https://www.youtube.com/shorts/{video_id}"
     print(f"[orchestrate] Uploaded Short ({privacy_status}): {video_url}")
 
     if thumb_path.exists():

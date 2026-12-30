@@ -22,6 +22,7 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
     "https://www.googleapis.com/auth/youtube.force-ssl",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 
 
@@ -103,6 +104,7 @@ def main():
     print(f"  GOOGLE_CLIENT_ID     : {creds.client_id}")
     print(f"  GOOGLE_CLIENT_SECRET : {creds.client_secret}")
     print(f"  GOOGLE_REFRESH_TOKEN : {creds.refresh_token}")
+    print("  (Also reuse these exact values for YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN)")
     print("=" * 68)
 
     if channel_title.lower() != EXPECTED_CHANNEL_NAME.lower():

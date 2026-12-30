@@ -1,0 +1,36 @@
+{
+  "active_rules": [
+    "DO: First 8 words: named Marvel icon + shock conflict or feat.",
+    "AVOID: 'Did you know', 'Kya aap jaante hain', 'Welcome', 'In Part'.",
+    "DO: Add [VISUAL CHANGE], [ZOOM], [SFX], [TEXT ON SCREEN] every 2-3s.",
+    "DO: One core conflict, max 2 characters/factions per Short.",
+    "DO: Contrast dark Earth-616 canon vs softer MCU version.",
+    "DO: End on abrupt twist or em-dash loop; zero spoken outro/CTA.",
+    "DO: Frame-1 text: 2-4 uppercase shock words in mobile safe zone.",
+    "DO: Titles: 'How/Why/When [Character] [Extreme Action]' (<85 chars).",
+    "DO: Pin one polarizing fan-debate question to boost loop comments.",
+    "AVOID: Exposition dumps, side-character clutter, or series recaps."
+  ],
+  "winning_patterns": {
+    "hook_types": [
+      "Power-scaling shock feat vs icon",
+      "MCU vs dark Earth-616 gap",
+      "Instant betrayal or sacrifice"
+    ],
+    "duration_range": "28-38s",
+    "marvel_angles": [
+      "Doctor Doom god-tier feats/betrayals",
+      "Villain clashes & Mephisto pacts",
+      "Dark origins cut from MCU"
+    ]
+  },
+  "last_updated": "2026-12-30T00:00:00Z",
+  "analyzed_videos_count": 0,
+  "recent_mistakes": [
+    "Multi-character plot overload early causes instant swipe-away.",
+    "Lore chronology/recap intros stall Shorts around ~1k views.",
+    "Static visuals >3s without SFX/text drop mid-video retention.",
+    "Wrap-up endings kill loop replays (AVP drops under 65%).",
+    "Vague titles lacking icon + extreme action suppress CTR."
+  ]
+}

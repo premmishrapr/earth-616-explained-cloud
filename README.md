@@ -101,3 +101,31 @@ python orchestrate.py --offline-smoke
 ```
 
 Outputs `output/short.mp4` (`1080x1920`, `24 FPS`, `46–54s`) and `output/thumbnail.jpg`.
+
+---
+
+## Self-Learning Closed Loop (Zero/Low-Token)
+
+To break out of the ~1,000-view plateau, the repo includes a closed-loop analytics and rule-tuning system powered by YouTube Data/Analytics APIs, Google Sheets, GitHub Actions, and `gemini-2.5-flash` (free tier):
+
+- [`.antigravity/earth616_skill.md`](.antigravity/earth616_skill.md): Core Shorts formula (28–38s target, zero slow intros, 8-word conflict hook, `[VISUAL CHANGE]` / `[ZOOM]` / `[SFX]` / `[TEXT ON SCREEN]` cues every 2–3s) and instruction to always read `data/learnings.json`.
+- [`data/learnings.json`](data/learnings.json): Compact memory (`active_rules` <= 12, `recent_mistakes` <= 5, `winning_patterns`, `last_updated`, `analyzed_videos_count`) auto-injected into every script prompt inside `orchestrate.py`.
+- [`scripts/analyze_and_learn.py`](scripts/analyze_and_learn.py):
+  - **Step A (0 AI tokens):** Pulls public Shorts (>= 48h old) via YouTube Data API v3 + YouTube Analytics API v2 and upserts them into the Google Sheet `Analytics` tab.
+  - **Step B (0 AI tokens):** Deterministically classifies videos as `WINNER`, `STUCK_1K`, `FLOP`, `AVERAGE`, or `PENDING_ANALYTICS`.
+  - **Step C (Low tokens):** Sends only the top 3 winners + bottom 3 stuck/flop videos + current `data/learnings.json` to `gemini-2.5-flash`, updates `data/learnings.json`, and appends 5 deduplicated `next_topics` directly to `Shorts Topics`.
+- [`.github/workflows/earth616-self-learn.yml`](.github/workflows/earth616-self-learn.yml): Runs twice weekly (Mon & Thu 14:00 UTC) plus manual `workflow_dispatch`, and commits updated `data/learnings.json` cleanly.
+
+### Secrets for Self-Learning Workflow
+
+- `YOUTUBE_CLIENT_ID` *(falls back to `GOOGLE_CLIENT_ID`)*
+- `YOUTUBE_CLIENT_SECRET` *(falls back to `GOOGLE_CLIENT_SECRET`)*
+- `YOUTUBE_REFRESH_TOKEN` *(falls back to `GOOGLE_REFRESH_TOKEN`; re-run `scripts/get_youtube_token.py` to include `yt-analytics.readonly`)*
+- `GEMINI_API_KEY`
+- `GOOGLE_SHEET_ID` *(falls back to `SHORTS_SHEET_ID`)*
+- `GOOGLE_SERVICE_ACCOUNT_JSON`
+
+```bash
+# Test classification, prompt token budget, capping, and deduplication offline
+python scripts/analyze_and_learn.py --dry-run
+```

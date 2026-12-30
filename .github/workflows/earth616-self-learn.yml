@@ -1,0 +1,89 @@
+name: Earth-616-Explained — Self-Learning Analytics Loop
+
+# Required GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   - YOUTUBE_CLIENT_ID           (falls back to existing GOOGLE_CLIENT_ID if unset)
+#   - YOUTUBE_CLIENT_SECRET       (falls back to existing GOOGLE_CLIENT_SECRET if unset)
+#   - YOUTUBE_REFRESH_TOKEN       (falls back to existing GOOGLE_REFRESH_TOKEN if unset;
+#                                  include yt-analytics.readonly scope via scripts/get_youtube_token.py)
+#   - GEMINI_API_KEY              (Gemini free tier API key)
+#   - GOOGLE_SHEET_ID             (falls back to existing SHORTS_SHEET_ID if unset)
+#   - GOOGLE_SERVICE_ACCOUNT_JSON (Service Account JSON with Editor access to the Sheet)
+#
+# Optional GitHub Repository Variables:
+#   - SHORTS_SHEET_TAB            (default: 'Shorts Topics')
+#   - TOPIC_QUEUE_TAB             (default: SHORTS_SHEET_TAB)
+#   - ANALYTICS_SHEET_TAB         (default: 'Analytics')
+#   - GEMINI_LEARN_MODEL          (default: 'gemini-2.5-flash')
+
+on:
+  schedule:
+    # Twice weekly: Monday & Thursday at 14:00 UTC (7:30 PM IST / 9:00 AM EST),
+    # staggered well outside daily-shorts.yml (19:00 & 22:00 UTC).
+    - cron: "0 14 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run mock dry-run (0 API quota, no Sheet or repo writes)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: earth-616-self-learn
+  cancel-in-progress: false
+
+jobs:
+  analyze-and-learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Earth-616 self-learning analytics script
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.GOOGLE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.GOOGLE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.GOOGLE_REFRESH_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID || secrets.SHORTS_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHORTS_SHEET_TAB: ${{ vars.SHORTS_SHEET_TAB || 'Shorts Topics' }}
+          TOPIC_QUEUE_TAB: ${{ vars.TOPIC_QUEUE_TAB || vars.SHORTS_SHEET_TAB || 'Shorts Topics' }}
+          ANALYTICS_SHEET_TAB: ${{ vars.ANALYTICS_SHEET_TAB || 'Analytics' }}
+          GEMINI_LEARN_MODEL: ${{ vars.GEMINI_LEARN_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python scripts/analyze_and_learn.py --dry-run
+          else
+            python scripts/analyze_and_learn.py
+          fi
+
+      - name: Commit and push updated data/learnings.json if changed
+        if: success() && github.event.inputs.dry_run != 'true'
+        run: |
+          if git diff --quiet data/learnings.json; then
+            echo "No changes to data/learnings.json; skipping commit."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add data/learnings.json
+            git commit -m "chore: update Earth-616 self-learning rules [skip ci]"
+            git pull --rebase origin "${{ github.ref_name }}"
+            git push
+          fi

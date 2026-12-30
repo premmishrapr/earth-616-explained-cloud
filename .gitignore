@@ -13,7 +13,8 @@ npm-debug.log*
 # Generated pipeline artifacts & caches
 output/
 audio/
-data/
+data/*
+!data/learnings.json
 cache/
 tmp/
 *.mp4
