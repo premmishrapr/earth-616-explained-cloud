@@ -1,30 +1,26 @@
 {
   "active_rules": [
-    "DO: First 8 words: named Marvel icon + shock conflict or feat.",
+    "First 8 words: named Marvel icon + shock conflict or feat.",
     "AVOID: Did you know, Welcome, In Part.",
-    "DO: Add [VISUAL CHANGE], [ZOOM], [SFX], [TEXT ON SCREEN] every 2-3s.",
-    "DO: One core conflict, max 2 characters/factions per Short.",
-    "DO: Contrast dark Earth-616 canon vs softer MCU version.",
-    "DO: End on abrupt twist or em-dash loop; zero spoken outro/CTA.",
-    "DO: Frame-1 text: 2-4 uppercase shock words in mobile safe zone.",
-    "DO: Titles: How/Why/When Character Extreme Action (<85 chars).",
-    "DO: Pin one polarizing fan-debate question to boost loop comments."
+    "Add [VISUAL CHANGE], [ZOOM], [SFX], [TEXT ON SCREEN] every 2-3s.",
+    "One core conflict, max 2 characters/factions per Short.",
+    "Contrast dark Earth-616 canon vs softer MCU version.",
+    "End on abrupt twist or em-dash loop; zero spoken outro/CTA.",
+    "Frame-1 text: 2-4 uppercase shock words in mobile safe zone.",
+    "Titles: How/Why/When Character Extreme Action (<85 chars).",
+    "Pin one polarizing fan-debate question to boost loop comments."
   ],
   "winning_patterns": {
     "hook_types": [
-      "Named icon + shock conflict or extreme feat in first 8 words",
-      "Dark Earth-616 canon vs softer MCU contrast",
-      "Abrupt twist or em-dash loop ending"
+      "Named Marvel icon + extreme shock conflict or feat in first 8 words"
     ],
-    "duration_range": "28-38s",
+    "duration_range": "28-35s",
     "marvel_angles": [
-      "Cosmic cataclysms and reality-breaking events",
-      "Dark psychological breaks of major icons",
-      "Ultimate betrayals and universe-ending feats"
+      "Dark Earth-616 canon vs softer MCU version"
     ]
   },
-  "last_updated": "2026-12-30T05:47:49Z",
-  "analyzed_videos_count": 34,
+  "last_updated": "2026-12-31T14:42:33Z",
+  "analyzed_videos_count": 36,
   "recent_mistakes": [
     "Multi-character plot overload early causes instant swipe-away.",
     "Lore chronology/recap intros stall Shorts around 1k views.",
